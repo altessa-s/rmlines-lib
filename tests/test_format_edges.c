@@ -3322,7 +3322,157 @@ a2_root_text_envelope_inactive_lists_deleted_tag6_and_styles_recovery(void) {
   }
 }
 
+/* rmscene #22: one pair of italic commands spans two paragraph breaks.
+ * Each line needs its own run, clipped to that paragraph's scalar offsets. */
+static void italic_selection_across_three_paragraphs(void) {
+  const record rows[] = {
+      {.id = {10, 1}, .text = "Three "},
+      {.id = {16, 1}, .left = {15, 1}, .text = "", .has_code = true, .code = 3},
+      {.id = {17, 1},
+       .left = {16, 1},
+       .text = "paragraphs with italic in one selection\nThis is the middle "
+               "paragraph\nTHis is the end paragra"},
+      {.id = {109, 1},
+       .left = {108, 1},
+       .text = "",
+       .has_code = true,
+       .code = 4},
+      {.id = {110, 1}, .left = {109, 1}, .text = "ph"},
+  };
+  const char* lines[] = {"Three paragraphs with italic in one selection",
+                         "This is the middle paragraph",
+                         "THis is the end paragraph"};
+  const int32_t ends[] = {45, 28, 23};
+  rm_page* p = text_page(rows, 5, 936, NAN);
+  expect_lines(p, lines, 3, "italic selection");
+  if (p && p->text.paragraph_count == 3) {
+    for (size_t i = 0; i < 3; ++i) {
+      const rm_paragraph* line = &p->text.paragraphs[i];
+      RM_CHECK(line->face_count == 1 && line->faces[0].italic &&
+                   !line->faces[0].bold &&
+                   line->faces[0].start == (i == 0 ? 6 : 0) &&
+                   line->faces[0].end == ends[i],
+               "paragraph %zu: italic run", i);
+    }
+  }
+  rm_page_free(p);
+}
+
+/* rmscene #32: a missing left appends unreachable text in file order.
+ * A missing right imposes no constraint on otherwise tied siblings. */
+static void text_with_missing_neighbours(void) {
+  for (int right = 0; right <= 1; ++right) {
+    for (int missing = 0; missing <= 1; ++missing) {
+      record b = {.id = {20, 1}, .left = {10, 1}, .text = "B"};
+      record c = {.id = {30, 1}, .left = {10, 1}, .text = "C"};
+      if (right)
+        b.right = rm_crdt_make(1, missing ? 99 : 30);
+      else if (missing)
+        b.left = rm_crdt_make(1, 99);
+      /* For the right-link case put C first on disk: only B's known right
+       * can move B ahead of C. */
+      const record rows[] = {
+          right ? c : b, right ? b : c, {.id = {10, 1}, .text = "A"}};
+      rm_page* p = text_page(rows, 3, 936, NAN);
+      expect_lines(p, (const char* const[]){missing ? "ACB" : "ABC"}, 1,
+                   "missing text neighbour");
+      RM_CHECK(p && p->skipped_blocks == 0,
+               "right=%d missing=%d: all rows read", right, missing);
+      rm_page_free(p);
+    }
+  }
+}
+
+/* rmscene #32: a stroke with a missing left follows the reachable chain in
+ * file order. A missing right leaves the other stroke's order unconstrained. */
+static void strokes_with_missing_neighbours(void) {
+  for (int missing_left = 0; missing_left <= 1; ++missing_left) {
+    for (int missing_right = 0; missing_right <= 1; ++missing_right) {
+      rm_buf b;
+      start_page(&b);
+      append_layer(&b);
+      append_ordered_stroke(&b, 30, missing_left ? 99 : 10, 0);
+      append_ordered_stroke(&b, 20, 10, missing_right ? 98 : 30);
+      append_ordered_stroke(&b, 10, 0, 0);
+      const uint64_t middle = missing_right && !missing_left ? 30 : 20;
+      const uint64_t order[] = {10, middle, middle == 20 ? 30 : 20};
+      rm_page* p = parse(b.bytes, b.count);
+      RM_CHECK(p && p->skipped_blocks == 0 && p->stroke_count == 3,
+               "all three strokes read");
+      if (p && p->stroke_count == 3) {
+        for (size_t i = 0; i < 3; ++i)
+          RM_CHECK(
+              rm_item_id_equal(p->strokes[i].id, (rm_item_id){1, order[i]}),
+              "missing left=%d right=%d: stroke %zu", missing_left,
+              missing_right, i);
+      }
+      rm_page_free(p);
+      rm_buf_free(&b);
+    }
+  }
+}
+
+/* Timarkable / rmscene: a deleted character still orders the insertion that
+ * follows it. The four-byte pen emoji advances a handwriting anchor once. */
+static void insertion_after_a_deleted_character_counts_scalars(void) {
+  rm_buf page, root = {0}, position = {0};
+  start_page(&page);
+  rm_write_id(&root, 1, RM_CRDT_NONE);
+  rm_subblock_mark items = rm_buf_begin_subblock(&root, 2);
+  rm_subblock_mark list = rm_buf_begin_subblock(&root, 1);
+  rm_subblock_mark rows = rm_buf_begin_subblock(&root, 1);
+  rm_write_varuint(&root, 5);
+  /* The break is a second child of A. Dropping the deleted first child
+   * before ordering would put the break ahead of the emoji and "!". */
+  append_plain_text_row(&root, 30, 20, 0, "!", false);
+  append_plain_text_row(&root, 20, 11, 0, "\U0001F58B", false);
+  append_plain_text_row(&root, 10, 0, 0, "A", false);
+  append_plain_text_row(&root, 11, 10, 1, "", true);
+  append_plain_text_row(&root, 60, 10, 0, "\nB", false);
+  rm_buf_end_subblock(&root, rows);
+  rm_buf_end_subblock(&root, list);
+  rm_subblock_mark styles = rm_buf_begin_subblock(&root, 2);
+  const uint8_t empty = 0;
+  rm_write_block(&root, 1, &empty, 1);
+  rm_buf_end_subblock(&root, styles);
+  rm_buf_end_subblock(&root, items);
+
+  rm_write_f64(&position, -468);
+  rm_write_f64(&position, 234);
+  rm_write_block(&root, 3, position.bytes, position.count);
+  rm_write_tag(&root, 4, RM_TAG_BYTE4);
+  rm_write_f32(&root, 936);
+  rm_write_top_block(&page, RM_BLOCK_ROOT_TEXT, 1, 1, root.bytes, root.count);
+
+  const char* lines[] = {"A\U0001F58B!", "B"};
+  rm_page* p = parse(page.bytes, page.count);
+  expect_lines(p, lines, 2, "deleted character and emoji");
+  rm_page_free(p);
+
+  append_layer(&page);
+  const rm_crdt_id node = rm_crdt_make(1, 41);
+  append_anchored_node(&page, node, rm_crdt_make(1, 42), rm_crdt_make(1, 30));
+  const uint8_t point[14] = {0};
+  append_one_point_stroke(&page, 2, node, rm_crdt_make(1, 43), point,
+                          sizeof point, nullptr, 0);
+  p = parse(page.bytes, page.count);
+  expect_lines(p, lines, 2, "anchored after emoji");
+  RM_CHECK(p && p->skipped_blocks == 0 && p->stroke_count == 1 &&
+               p->anchored_strokes == 1 && p->strokes[0].has_anchor &&
+               p->strokes[0].anchor.paragraph == 0 &&
+               p->strokes[0].anchor.offset == 3,
+           "anchor after the exclamation point is at scalar offset three");
+  rm_page_free(p);
+  rm_buf_free(&position);
+  rm_buf_free(&root);
+  rm_buf_free(&page);
+}
+
 int main(void) {
+  italic_selection_across_three_paragraphs();
+  text_with_missing_neighbours();
+  strokes_with_missing_neighbours();
+  insertion_after_a_deleted_character_counts_scalars();
   glyph_range_edits_preserve_field_order();
   edits_use_the_displayed_root();
   edit_root_without_lists();

@@ -6378,7 +6378,241 @@ static void codex_rv46_regression_checks(void) {
   }
 }
 
+static bool is_transform_block(const block_view* block, rm_item_id id,
+                               uint32_t deleted) {
+  rm_reader body = {.data = block->body, .size = block->length};
+  rm_item_preamble item;
+  return block->type == RM_BLOCK_SCENE_LINE_ITEM &&
+         rm_parse_item_preamble(&body, &item) == RM_OK &&
+         rm_crdt_equal(item.id, rm_crdt_of(id)) && item.deleted == deleted &&
+         (deleted ? !rm_reader_remaining(&body)
+                  : rm_match_tag(&body, 6, RM_TAG_LENGTH4));
+}
+
+static void check_transform_blocks(const uint8_t* original, size_t size,
+                                   const uint8_t* edited, size_t edited_size,
+                                   rm_item_id target, rm_item_id fresh,
+                                   const char* name) {
+  enum { CAPACITY = 4096 };
+  static block_view before[CAPACITY], after[CAPACITY];
+  size_t n = blocks_of(original, size, before, CAPACITY);
+  size_t m = blocks_of(edited, edited_size, after, CAPACITY);
+  RM_CHECK(n && before[n - 1].body + before[n - 1].length == original + size &&
+               m &&
+               after[m - 1].body + after[m - 1].length == edited + edited_size,
+           "%s: consumed both block streams", name);
+  size_t i = 0, j = 0, removed = 0, tombstones = 0, inserted = 0;
+  while (i < n || j < m) {
+    if (i < n && is_transform_block(&before[i], target, 0)) {
+      ++removed;
+      ++i;
+    } else if (j < m && is_transform_block(&after[j], target, 1)) {
+      ++tombstones;
+      ++j;
+    } else if (j < m && is_transform_block(&after[j], fresh, 0)) {
+      ++inserted;
+      ++j;
+    } else {
+      bool same = i < n && j < m && same_block(&before[i], &after[j]);
+      RM_CHECK(same, "%s: original block %zu and edited block %zu", name, i, j);
+      if (!same) break;
+      ++i;
+      ++j;
+    }
+  }
+  RM_CHECK(removed == 1 && inserted == 1 && tombstones == 1,
+           "%s: one live target replaced by its tombstone and a fresh line",
+           name);
+}
+
+static void check_translated_page(const rm_page* before, const rm_page* after,
+                                  size_t target, rm_item_id fresh,
+                                  const char* name) {
+  RM_CHECK(after && after->stroke_count == before->stroke_count &&
+               after->highlight_count == before->highlight_count &&
+               after->skipped_blocks == before->skipped_blocks,
+           "%s: counts after translating stroke %zu", name, target);
+  if (!after || after->stroke_count != before->stroke_count ||
+      after->highlight_count != before->highlight_count)
+    return;
+
+  for (size_t i = 0; i < before->stroke_count; ++i) {
+    const rm_stroke *a = &before->strokes[i], *b = &after->strokes[i];
+    RM_CHECK(rm_item_id_equal(b->id, i == target ? fresh : a->id) &&
+                 a->tool == b->tool && a->color == b->color &&
+                 a->has_argb == b->has_argb && a->argb == b->argb &&
+                 a->point_count == b->point_count,
+             "%s: stroke %zu after translating %zu", name, i, target);
+    for (size_t j = 0; j < a->point_count && j < b->point_count; ++j) {
+      rm_stroke_point want = a->points[j];
+      if (i == target) {
+        want.x += 10;
+        want.y += 20;
+      }
+      const rm_stroke_point* got = &b->points[j];
+      RM_CHECK(
+          got->x == want.x && got->y == want.y && got->width == want.width &&
+              got->pressure == want.pressure && got->speed == want.speed,
+          "%s: stroke %zu point %zu after translating %zu", name, i, j, target);
+    }
+  }
+
+  for (size_t i = 0; i < before->highlight_count; ++i) {
+    const rm_highlight *a = &before->highlights[i], *b = &after->highlights[i];
+    RM_CHECK(rm_item_id_equal(a->id, b->id) && a->color == b->color &&
+                 a->has_argb == b->has_argb && a->argb == b->argb,
+             "%s: highlight %zu after translating %zu", name, i, target);
+  }
+}
+
+/* rmscene #35: moving any one stroke on a tablet page must keep every other
+ * mark in place and preserve the bytes and order of unrelated blocks. */
+static void translating_each_sample_stroke_preserves_its_page(void) {
+  size_t ink_pages = 0, transformed = 0;
+  for (size_t f = 0; f < SAMPLE_COUNT; ++f) {
+    const char* name = SAMPLES[f];
+    size_t size = 0;
+    uint8_t* bytes = sample(name, &size);
+    rm_page* before = bytes ? parse(bytes, size) : nullptr;
+    RM_CHECK(before, "read %s", name);
+    if (before && before->stroke_count) ++ink_pages;
+
+    for (size_t i = 0; before && i < before->stroke_count; ++i) {
+      rm_item_id target = before->strokes[i].id,
+                 fresh = {target.author, 900000 + i};
+      rm_edit_session* session = nullptr;
+      RM_CHECK(rm_edit_open(bytes, size, &session, nullptr) == RM_OK,
+               "%s: open", name);
+      if (!session) break;
+      RM_CHECK(rm_edit_transform_stroke(session, target, fresh,
+                                        (rm_edit_transform){1, 0, 0, 1, 10, 20},
+                                        nullptr) == RM_OK,
+               "%s: translate stroke %zu", name, i);
+      size_t edited_size;
+      const uint8_t* edited = rm_edit_bytes(session, &edited_size);
+      rm_page* after = parse(edited, edited_size);
+      ++transformed;
+      check_translated_page(before, after, i, fresh, name);
+      check_transform_blocks(bytes, size, edited, edited_size, target, fresh,
+                             name);
+      rm_page_free(after);
+      rm_edit_close(session);
+    }
+    rm_page_free(before);
+    free(bytes);
+  }
+  RM_CHECK_EQ_SIZE(ink_pages, 8, "sample pages with strokes");
+  RM_CHECK_EQ_SIZE(transformed, 95, "sample strokes translated");
+}
+
+static void check_replaced_paragraph(const rm_page* before,
+                                     const rm_page* after, size_t para,
+                                     const char* name) {
+  RM_CHECK(after &&
+               after->text.paragraph_count == before->text.paragraph_count &&
+               after->stroke_count == before->stroke_count &&
+               after->anchored_strokes == before->anchored_strokes &&
+               after->skipped_blocks == before->skipped_blocks,
+           "%s: counts after replacing paragraph %zu", name, para);
+  if (!after) return;
+  for (size_t i = 0;
+       i < before->text.paragraph_count && i < after->text.paragraph_count;
+       ++i) {
+    rm_str want = i == para ? (rm_str){.bytes = "Replaced", .length = 8}
+                            : before->text.paragraphs[i].text;
+    rm_str got = after->text.paragraphs[i].text;
+    RM_CHECK(got.length == want.length &&
+                 (!want.length || !memcmp(got.bytes, want.bytes, want.length)),
+             "%s: paragraph %zu after replacing %zu", name, i, para);
+  }
+  for (size_t i = 0; i < before->stroke_count && i < after->stroke_count; ++i) {
+    const rm_stroke *a = &before->strokes[i], *b = &after->strokes[i];
+    RM_CHECK(
+        rm_item_id_equal(a->id, b->id) && a->has_anchor == b->has_anchor &&
+            (!a->has_anchor || (a->anchor.paragraph == b->anchor.paragraph &&
+                                a->anchor.offset == b->anchor.offset)),
+        "%s: stroke %zu anchor after replacing paragraph %zu", name, i, para);
+  }
+}
+
+/* Weft: replacing an unanchored paragraph must preserve the character IDs
+ * the tablet uses to locate handwriting, including paragraph breaks. */
+static void replacing_sample_paragraphs_preserves_character_ids(void) {
+  const char* names[] = {"Normal_A_stroke_2_layers_v3.3.2.rm",
+                         "With_SceneInfo_Block.rm"};
+  const size_t eligible[] = {4, 1};
+  for (size_t f = 0; f < 2; ++f) {
+    const char* name = names[f];
+    size_t size = 0, start = 0, tried = 0;
+    uint8_t* bytes = sample(name, &size);
+    rm_page* before = nullptr;
+    rmi_text_flat_map orig = {0};
+    RM_CHECK(
+        bytes && rmi_parse_page_with_edit_state(bytes, size, &before, &orig,
+                                                nullptr, nullptr) == RM_OK,
+        "%s: read character IDs", name);
+    if (before && f == 0)
+      RM_CHECK(
+          before->text.paragraph_count == 7 && before->anchored_strokes == 9,
+          "%s: original paragraphs and anchors", name);
+
+    for (size_t p = 0; before && p < before->text.paragraph_count; ++p) {
+      rm_str text = before->text.paragraphs[p].text;
+      size_t len = rm_utf8_scalar_count(text.bytes, text.length);
+      size_t pos = start;
+      start += len + 1;
+      bool anchored = false;
+      for (size_t i = 0; i < before->stroke_count; ++i)
+        if (before->strokes[i].has_anchor &&
+            before->strokes[i].anchor.paragraph == (int32_t)p)
+          anchored = true;
+      if (!len || anchored) continue;
+      ++tried;
+
+      rm_edit_session* session = nullptr;
+      RM_CHECK(rm_edit_open(bytes, size, &session, nullptr) == RM_OK,
+               "%s: open", name);
+      if (!session) break;
+      RM_CHECK(rm_edit_replace_text(session, pos, len, "Replaced",
+                                    (rm_item_id){1, 5000000 + 100 * p},
+                                    nullptr) == RM_OK,
+               "%s: replace paragraph %zu", name, p);
+      size_t edited_size;
+      const uint8_t* edited = rm_edit_bytes(session, &edited_size);
+      rmi_text_flat_map map = {0};
+      rm_page* after = nullptr;
+      RM_CHECK(rmi_parse_page_with_edit_state(edited, edited_size, &after, &map,
+                                              nullptr, nullptr) == RM_OK,
+               "%s: read edited character IDs", name);
+      check_replaced_paragraph(before, after, p, name);
+      bool lengths =
+          pos + len <= orig.count && map.count == orig.count - len + 8;
+      RM_CHECK(lengths, "%s: scalar count after replacing paragraph %zu", name,
+               p);
+      if (lengths) {
+        for (size_t i = 0; i < orig.count; ++i) {
+          if (i >= pos && i < pos + len) continue;
+          size_t j = i < pos ? i : i - len + 8;
+          RM_CHECK(
+              rm_crdt_equal(orig.ids[i], map.ids[j]),
+              "%s: character ID at scalar %zu after replacing paragraph %zu",
+              name, i, p);
+        }
+      }
+      rmi_text_flat_map_free(&map);
+      rm_page_free(after);
+      rm_edit_close(session);
+    }
+    RM_CHECK_EQ_SIZE(tried, eligible[f], "%s: eligible paragraphs", name);
+    rmi_text_flat_map_free(&orig);
+    rm_page_free(before);
+    free(bytes);
+  }
+}
+
 int main(void) {
+  translating_each_sample_stroke_preserves_its_page();
+  replacing_sample_paragraphs_preserves_character_ids();
   inserts_into_layer_without_metadata();
   anchor_survives_peer_rename();
   moving_layer_with_unlinked_descendant();

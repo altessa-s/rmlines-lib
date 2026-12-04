@@ -1649,13 +1649,15 @@ static void arena_oversized_chunks_preserve_head_capacity(void) {
   rm_arena_destroy(a2);
 }
 
+enum text_tail { NO_TAIL, TRUNCATED_ROW, DELETED_ROW };
+
 static void append_root_text_styled_block(rm_buf* file, uint64_t id_base,
                                           bool newline_style,
-                                          bool corrupt_second_item) {
+                                          enum text_tail tail) {
   rm_buf list = {0}, inner = {0}, items = {0}, style_entries = {0},
          style_list = {0}, root = {0}, pos = {0};
   const uint32_t chars[3] = {'A', '\n', 'B'};
-  rm_write_varuint(&list, corrupt_second_item ? 4 : 3);
+  rm_write_varuint(&list, tail == NO_TAIL ? 3 : 4);
   for (int i = 0; i < 3; ++i) {
     rm_buf r = {0}, val = {0};
     char buf[2] = {(char)chars[i], '\0'};
@@ -1672,7 +1674,16 @@ static void append_root_text_styled_block(rm_buf* file, uint64_t id_base,
     rm_buf_free(&val);
     rm_buf_free(&r);
   }
-  if (corrupt_second_item) {
+  if (tail == DELETED_ROW) {
+    rm_buf row = {0};
+    rm_write_id(&row, 2, rm_crdt_make(1, id_base + 3));
+    rm_write_id(&row, 3, rm_crdt_make(1, id_base + 2));
+    rm_write_id(&row, 4, RM_CRDT_NONE);
+    rm_write_tag(&row, 5, RM_TAG_BYTE4);
+    rm_write_u32(&row, 1);
+    rm_write_block(&list, 0, row.bytes, row.count);
+    rm_buf_free(&row);
+  } else if (tail == TRUNCATED_ROW) {
     rm_buf bad = {0};
     rm_write_id(&bad, 2, rm_crdt_make(1, id_base + 50));
     rm_buf_append_byte(&bad, 0x3C);
@@ -1723,8 +1734,8 @@ static void apply_styles_newline_only_keys_and_no_leaks(void) {
    * style applied cleanly, followed by composition OOM/failure leak check. */
   rm_buf file = {0};
   rm_buf_append(&file, RM_HEADER, RM_HEADER_LENGTH);
-  append_root_text_styled_block(&file, 100, true, false);
-  append_root_text_styled_block(&file, 200, true, false);
+  append_root_text_styled_block(&file, 100, true, NO_TAIL);
+  append_root_text_styled_block(&file, 200, true, NO_TAIL);
 
   rm_page* p = nullptr;
   RM_CHECK(rm_parse_page(file.bytes, file.count, &p, nullptr) == RM_OK &&
@@ -1746,7 +1757,7 @@ static void apply_styles_newline_only_keys_and_no_leaks(void) {
   }
   rm_buf bad = {0};
   rm_buf_append(&bad, RM_HEADER, RM_HEADER_LENGTH);
-  append_root_text_styled_block(&bad, 300, true, true);
+  append_root_text_styled_block(&bad, 300, true, TRUNCATED_ROW);
   rm_page* bp = nullptr;
   RM_CHECK(rm_parse_page(bad.bytes, bad.count, &bp, nullptr) == RM_OK &&
                bp != nullptr,
@@ -1756,7 +1767,57 @@ static void apply_styles_newline_only_keys_and_no_leaks(void) {
   rm_buf_free(&file);
 }
 
+/* rmscene #17: the final text row or group item can end at its deletion
+ * count. Its absent value must leave the following visible stroke intact. */
+static void valueless_deletion_before_a_visible_stroke(void) {
+  const rm_crdt_id root = rm_crdt_make(0, 1), child = rm_crdt_make(1, 10);
+  for (int group = 0; group <= 1; ++group) {
+    rm_buf file = {0};
+    rm_buf_append(&file, RM_HEADER, RM_HEADER_LENGTH);
+    append_scene_group(&file, root, rm_crdt_make(1, 9), child);
+    if (group) {
+      rm_buf row = {0};
+      rm_write_id(&row, 1, child);
+      rm_write_id(&row, 2, rm_crdt_make(1, 20));
+      rm_write_id(&row, 3, RM_CRDT_NONE);
+      rm_write_id(&row, 4, RM_CRDT_NONE);
+      rm_write_tag(&row, 5, RM_TAG_BYTE4);
+      rm_write_u32(&row, 1);
+      append_block(&file, RM_BLOCK_SCENE_GROUP_ITEM, row.bytes, row.count);
+      rm_buf_free(&row);
+    } else {
+      append_root_text_styled_block(&file, 100, false, DELETED_ROW);
+    }
+    append_scene_stroke(&file, child, rm_crdt_make(1, 21),
+                        group ? rm_crdt_make(1, 20) : RM_CRDT_NONE,
+                        RM_CRDT_NONE, RM_TOOL_FINELINER_2);
+
+    rm_page* page = nullptr;
+    RM_CHECK(rm_parse_page(file.bytes, file.count, &page, nullptr) == RM_OK,
+             "group=%d: read page", group);
+    RM_CHECK(page && page->skipped_blocks == 0 && page->stroke_count == 1 &&
+                 rm_item_id_equal(page->strokes[0].id, (rm_item_id){1, 21}) &&
+                 page->strokes[0].tool == RM_TOOL_FINELINER_2 &&
+                 page->strokes[0].point_count == 1,
+             "group=%d: stroke after the deletion", group);
+    if (!group) {
+      RM_CHECK(page && page->has_text && page->text.paragraph_count == 2,
+               "both text paragraphs read");
+      if (page && page->text.paragraph_count == 2) {
+        for (size_t i = 0; i < 2; ++i) {
+          rm_str text = page->text.paragraphs[i].text;
+          RM_CHECK_EQ_STR(text.bytes, text.length, i ? "B" : "A",
+                          "paragraph %zu before deletion", i);
+        }
+      }
+    }
+    rm_page_free(page);
+    rm_buf_free(&file);
+  }
+}
+
 int main(void) {
+  valueless_deletion_before_a_visible_stroke();
   a_malformed_image_item_is_a_counted_loss_not_an_erasure();
   floats_short_of_a_fifth_vertex_still_place_the_image();
   a_mistyped_group_item_is_a_counted_loss_and_the_ink_is_kept();
