@@ -3166,6 +3166,45 @@ static void noop_edits_preserve_redo_history(void) {
   rm_buf_free(&b);
 }
 
+static void equal_stroke_ids_keep_file_order(void) {
+  rm_buf b;
+  start_page(&b);
+  append_layer(&b, SHOWN, false, rm_crdt_make(1, 12));
+  append_stroke(&b, rm_crdt_make(1, 31), SHOWN, RM_TOOL_PENCIL_2);
+  append_stroke(&b, rm_crdt_make(1, 32), SHOWN, RM_TOOL_MARKER_2);
+  append_stroke(&b, rm_crdt_make(1, 31), SHOWN, RM_TOOL_BALLPOINT_2);
+
+  rm_page* page = parse(b.bytes, b.count);
+  RM_CHECK(page && page->stroke_count == 3 &&
+               page->strokes[0].tool == RM_TOOL_MARKER_2 &&
+               page->strokes[1].tool == RM_TOOL_PENCIL_2 &&
+               page->strokes[2].tool == RM_TOOL_BALLPOINT_2,
+           "newer siblings lead and siblings with equal IDs keep file order");
+  rm_page_free(page);
+  rm_buf_free(&b);
+}
+
+static void transforms_with_nearly_equal_products(void) {
+  rm_buf b;
+  start_page(&b);
+  append_layer(&b, SHOWN, false, rm_crdt_make(1, 12));
+  append_stroke(&b, rm_crdt_make(1, 31), SHOWN, RM_TOOL_PENCIL_2);
+  rm_edit_session* s = open_page(&b);
+  rm_item_id id = {1, 31}, fresh = {1, 50};
+
+  rm_edit_transform singular = {1.1, 1.1, 1.1, 1.1, 0, 0};
+  RM_CHECK(rm_edit_transform_strokes(s, nullptr, 0, fresh, singular, nullptr) ==
+               RM_ERR_INVALID_ARGUMENT,
+           "identical columns are singular even when their product rounds");
+  /* The products round to one, but their exact difference is 2^-54. */
+  rm_edit_transform narrow = {1, 1 + 0x1p-27, 1 - 0x1p-27, 1, 0, 0};
+  RM_CHECK(rm_edit_transform_stroke(s, id, fresh, narrow, nullptr) == RM_OK,
+           "a small nonzero determinant permits the transform");
+
+  rm_edit_close(s);
+  rm_buf_free(&b);
+}
+
 static void duplicate_live_stroke_id_and_collision_message(void) {
   rm_buf b;
   start_page(&b);
@@ -4703,6 +4742,42 @@ static void append_glyph_block(rm_buf* b, rm_crdt_id parent, rm_crdt_id id,
   rm_buf_free(&rects);
   rm_buf_free(&tbuf);
   rm_buf_free(&val);
+}
+
+static void deleted_highlight_still_reserves_its_endpoints(void) {
+  rm_buf page;
+  start_page(&page);
+  append_layer(&page, SHOWN, false, rm_crdt_make(1, 12));
+  size_t block_start = page.count;
+  append_glyph_block(&page, SHOWN, rm_crdt_make(1, 30), "ab", true,
+                     rm_crdt_make(1, 100), true, rm_crdt_make(1, 101), true, 1);
+
+  rm_reader r = {.data = page.bytes, .size = page.count, .offset = block_start};
+  rm_block_header block;
+  rm_item_preamble item;
+  if (rm_read_block_header(&r, &block) == RM_OK &&
+      rm_parse_item_preamble(&r, &item) == RM_OK) {
+    rm_write_u32_at(&page, r.offset - 4, 1);
+  } else {
+    RM_CHECK(false, "the highlight has an item preamble");
+  }
+
+  rm_edit_session* s = open_page(&page);
+  for (uint64_t counter = 100; counter <= 101; ++counter) {
+    rm_error error;
+    rm_status status = rm_edit_set_node_name(
+        s, rm_item_id_of(SHOWN), (rm_item_id){1, counter}, "Layer", &error);
+    RM_CHECK(status == RM_ERR_INVALID_ARGUMENT &&
+                 error.status == RM_ERR_INVALID_ARGUMENT,
+             "the erased highlight still names counter %llu",
+             (unsigned long long)counter);
+  }
+  RM_CHECK(!rm_edit_undo(s), "a collision leaves the revision intact");
+  RM_CHECK(rm_edit_set_node_name(s, rm_item_id_of(SHOWN), (rm_item_id){1, 102},
+                                 "Layer", nullptr) == RM_OK,
+           "the adjacent unused counter is available");
+  rm_edit_close(s);
+  rm_buf_free(&page);
 }
 
 static void unreadable_glyph_refuses_text_deletion(void) {
@@ -6675,6 +6750,8 @@ int main(void) {
   lww_extension_singular_transform_and_out_of_order_stroke();
   highlighter_order_survives_multi_item_tombstone();
   noop_edits_preserve_redo_history();
+  equal_stroke_ids_keep_file_order();
+  transforms_with_nearly_equal_products();
   duplicate_live_stroke_id_and_collision_message();
   unstamped_visibility_register_is_editable();
   scene_info_raw_size_no_false_collision_and_rename_oom();
@@ -6684,6 +6761,7 @@ int main(void) {
   surplus_row_counts_must_agree();
   a5_root_text_edit_edge_cases_and_preferred_layout();
   a5_sentinels_removed_anchors_and_glyph_remapping();
+  deleted_highlight_still_reserves_its_endpoints();
   unreadable_glyph_refuses_text_deletion();
   claude_rv43_regression_checks();
   codex_rv43_r2_regression_checks();

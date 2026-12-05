@@ -372,10 +372,8 @@ static bool is_ordered_before(rm_crdt_id left, rm_crdt_id right) {
   return left.author > right.author;
 }
 
-/* A stable bottom-up merge sort. Stable and not `qsort` because two records
- * may carry one identifier, and where the rule cannot separate them the
- * file's own order has to stand — twice over the same page must draw the same
- * picture. */
+/* Merge in stack order. On equal IDs, push later records first so that
+ * popping the stack visits them in file order. */
 static void sort_by_chain_rule(uint32_t* values, size_t count,
                                const rmi_scene_item* items, uint32_t* scratch) {
   for (size_t width = 1; width < count; width *= 2) {
@@ -384,11 +382,11 @@ static void sort_by_chain_rule(uint32_t* values, size_t count,
       size_t end = start + 2 * width < count ? start + 2 * width : count;
       size_t left = start, right = middle, out = start;
       while (left < middle && right < end) {
-        if (is_ordered_before(items[values[right]].id,
-                              items[values[left]].id)) {
-          scratch[out++] = values[right++];
-        } else {
+        if (is_ordered_before(items[values[left]].id,
+                              items[values[right]].id)) {
           scratch[out++] = values[left++];
+        } else {
+          scratch[out++] = values[right++];
         }
       }
       while (left < middle) scratch[out++] = values[left++];

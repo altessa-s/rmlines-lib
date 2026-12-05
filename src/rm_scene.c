@@ -2721,6 +2721,15 @@ static rm_status parse_blocks(rmi_scene* ctx, rm_error* error) {
   return RM_OK;
 }
 
+/* The version probe stops at the first non-digit. A complete file header
+ * also requires spaces through the end of the field. */
+static bool has_version_padding(const uint8_t* data) {
+  size_t at = sizeof(RM_HEADER_PREFIX) - 1;
+  while (at < RM_HEADER_LENGTH && data[at] >= '0' && data[at] <= '9') ++at;
+  while (at < RM_HEADER_LENGTH && data[at] == ' ') ++at;
+  return at == RM_HEADER_LENGTH;
+}
+
 /* The header, checked the way every door into a page checks it: bytes too
  * short or of another shape are a format nobody can name, and a header of
  * another generation is named by its version. */
@@ -2738,7 +2747,8 @@ static rm_status check_header(const uint8_t* data, size_t size,
      * user which format it is in, and it can only say that about a version it
      * has actually read. */
     int version = 0;
-    if (rm_header_version((const char*)data, RM_HEADER_LENGTH, &version)) {
+    if (rm_header_version((const char*)data, RM_HEADER_LENGTH, &version) &&
+        version != RM_SUPPORTED_VERSION && has_version_padding(data)) {
       rmi_error_set(out_error, RM_ERR_UNSUPPORTED_VERSION, version, 0, nullptr);
       return RM_ERR_UNSUPPORTED_VERSION;
     }

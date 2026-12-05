@@ -380,7 +380,8 @@ static rm_status check_ids_impl(const uint8_t* data, size_t size,
 
     /* A sequence item names its own ID (or a deleted run of them), its
      * parent and both neighbours. Group items also name the node they hold,
-     * and live strokes, highlights and pictures carry IDs in their values. */
+     * and strokes, highlights and pictures can retain IDs in their values
+     * after deletion. */
     if (rmi_block_is_sequence(h.type)) {
       rm_item_preamble item;
       RM_TRY(rm_parse_item_preamble(&body, &item));
@@ -414,7 +415,7 @@ static rm_status check_ids_impl(const uint8_t* data, size_t size,
           } else if (item.deleted == 0) {
             return RM_ERR_MALFORMED_PAGE;
           }
-        } else if (item.deleted == 0 && rm_read_u8(&val, &kind) == RM_OK) {
+        } else if (rm_read_u8(&val, &kind) == RM_OK) {
           if (h.type == RM_BLOCK_SCENE_LINE_ITEM ||
               h.type == RM_BLOCK_SCENE_GLYPH_ITEM) {
             RM_TRY(check_tagged_id_fields(val, first, count, 0u, 0, error));

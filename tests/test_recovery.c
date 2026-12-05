@@ -136,6 +136,22 @@ static void older_pages_are_refused_by_version(void) {
   if (status == RM_OK) rm_page_free(page);
 }
 
+static void damaged_headers_are_format_errors(void) {
+  const char* headers[] = {RM_HEADER_PREFIX "6         !",
+                           RM_HEADER_PREFIX "5     2    ",
+                           RM_HEADER_PREFIX "06         "};
+  for (size_t i = 0; i < sizeof headers / sizeof headers[0]; ++i) {
+    rm_page* page = nullptr;
+    rm_error error;
+    rm_status status = rm_parse_page((const uint8_t*)headers[i],
+                                     RM_HEADER_LENGTH, &page, &error);
+    RM_CHECK(status == RM_ERR_UNSUPPORTED_FORMAT && error.status == status &&
+                 error.version == 0 && page == nullptr,
+             "damaged header %zu is not an unsupported generation", i);
+    rm_page_free(page);
+  }
+}
+
 /* A type the format does not define. Counted, because the day one appears is
  * the day this library is behind and has to say so. */
 static void an_unknown_block_is_counted(void) {
@@ -1831,6 +1847,7 @@ int main(void) {
   block_length_past_the_end_is_an_error();
   a_bare_header_parses();
   older_pages_are_refused_by_version();
+  damaged_headers_are_format_errors();
   an_unknown_block_is_counted();
   an_unreadable_stroke_is_counted();
   an_impossible_count_costs_its_block();

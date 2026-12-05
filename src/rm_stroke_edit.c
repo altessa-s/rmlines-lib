@@ -384,6 +384,12 @@ static rm_status transform_points(const line* l, rm_reader r,
   return rmi_buf_status(out);
 }
 
+/* Recover the rounding error in b*c so it survives cancellation with a*d. */
+static double transform_determinant(rm_edit_transform m) {
+  double bc = m.b * m.c;
+  return fma(m.a, m.d, -bc) + fma(-m.b, m.c, bc);
+}
+
 /* Give a surviving piece its own ID. For a cut, advance the starting distance
  * along the original points so the later piece starts at the same place along
  * the stroke.
@@ -417,8 +423,7 @@ static rm_status piece(rm_buf* file, rm_block_header h, const line* l,
   }
 
   if (transform) {
-    scale =
-        sqrt(fabs(transform->a * transform->d - transform->b * transform->c));
+    scale = sqrt(fabs(transform_determinant(*transform)));
     if (scale == 0.0) return RM_ERR_INVALID_ARGUMENT;
   }
   if (!isfinite(start) || fabs(start) > FLT_MAX || !isfinite(scale))
@@ -652,7 +657,7 @@ bool rmi_edit_transform_valid(rm_edit_transform transform) {
       !isfinite(transform.tx) || !isfinite(transform.ty))
     return false;
 
-  double det = transform.a * transform.d - transform.b * transform.c;
+  double det = transform_determinant(transform);
   return isfinite(det) && det != 0.0;
 }
 
