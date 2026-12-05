@@ -37,7 +37,7 @@ cmake --build build --target check      # the test suites, through CTest
 | `RMLINES_BUILD_TOOLS` | on when top-level | Build `rmdump` |
 | `RMLINES_WERROR` | `OFF` | Turn warnings into errors |
 | `RMLINES_LTO` | `ON` | Link-time optimization for optimized shared builds |
-| `RMLINES_BUILD_FUZZERS` | `OFF` | Build the libFuzzer target (clang only) |
+| `RMLINES_BUILD_FUZZERS` | `OFF` | Build the libFuzzer targets (clang only) |
 
 Installing gives headers, the library, a CMake package and a pkg-config file:
 
@@ -77,7 +77,7 @@ if (rm_parse_page(bytes, size, &page, &error) == RM_OK) {
 One `rm_page_free` releases the page and everything it points at: the whole parse comes out of one arena, so a caller who loses track of a stroke's
 points cannot free them out from under the page, and there is no per-field ownership to get wrong.
 
-Five statuses reach this caller:
+Six statuses reach this caller:
 
 | Status | When |
 |---|---|
@@ -85,6 +85,7 @@ Five statuses reach this caller:
 | `RM_ERR_OUT_OF_MEMORY` | An allocation failed. The whole page is lost, not quietly shortened — a caller that reads it as "no content here" is wrong about what it has. |
 | `RM_ERR_UNSUPPORTED_VERSION` | A `.rm` whose header names a generation this reader does not read. `rm_error.version` is the number. |
 | `RM_ERR_UNSUPPORTED_FORMAT` | Bytes that do not begin as a page at all. The first 32 of them travel in `rm_error.message`. |
+| `RM_ERR_UNSUPPORTED_BLOCK_VERSION` | A known v6 block that needs a newer reader than this one. `rm_error.version` is the minimum reader version and `rm_error.value` the block type. |
 | `RM_ERR_UNEXPECTED_EOF` | The stream is shorter than a header, or a block declares a length past the end of the file. A field that fails inside a block costs only that block, and fewer than eight bytes left over after the last block are ignored. A broken list of text items or paragraph styles is the exception: it is dropped uncounted, and the text comes back without those records or styles. |
 
 `RM_ERR_MALFORMED_PAGE` is what the individual block parsers raise — a length past the block, a NaN coordinate, a count too large for the machine — and
@@ -120,12 +121,14 @@ The writer builds **fresh pages only**. It never edits an existing file, because
 a user's notebook at stake — that contract is the editor's, below. It writes a deliberately small subset of the format; the parser's tolerance is no
 licence for the writer.
 
-Two refusals, and both mean nothing was written — a half-page is worse than none:
+Three refusals, and all mean nothing was written — a half-page is worse than none:
 
 - `RM_ERR_ANCHOR_OUT_OF_RANGE` — ink fastened to a paragraph the draft has not got. Written anyway it would hang on nothing and vanish without a trace,
   and silently losing ink is the one thing a writer must never do.
 - `RM_ERR_TOO_MANY_TO_NUMBER` — more items of one kind than a page's identifier ranges can name. Past the limit two items would share a counter, and the
   file cannot tell two meanings of one counter apart.
+- `RM_ERR_INVALID_ARGUMENT` — a draft the format cannot hold as given: an all-zero author, a pen colour that does not belong to the stroke's tool
+  (a highlighter or shader stroke takes the highlight colour with an `argb` or one of the highlighter palette indices), a paragraph with a newline in it.
 
 ## Editing
 
@@ -228,9 +231,9 @@ inside somebody's application, in a task nothing interrupts; a page built to be 
 |---|---|
 | `include/rmlines/` | The contract: `types.h`, `parser.h`, `writer.h`, `editor.h`, `log.h`, and `rmlines.h` over them |
 | `src/rm_bytes.c` | The byte level both ways: little-endian scalars, varuints, tags, subblocks |
-| `src/rm_parser.c` | The blocks, the scene tree, the text CRDT, the assembly of a page |
+| `src/rm_parser.c`, `src/rm_scene.c`, `src/rm_crdt.c` | Reading a page: the blocks, the scene tree, the text CRDT, the assembly of a page |
 | `src/rm_writer.c` | The blocks a fresh page is made of, and the identifier ranges it hands out |
-| `src/rm_editor.c` | Erasing from an existing page, in place, and finding the marker on every layer |
+| `src/rm_editor.c`, `src/rm_session.c`, `src/rm_*_edit.c` | Editing an existing page: erasing, the edit session with its undo history, and finding the marker on every layer |
 | `src/rm_support.c` | The arena, the buffers, the UTF-8 repair, the identifier map, the grouping |
 | `tools/rmdump.c` | The command-line dump |
 | `tests/` | The test suites, hand-built pages and a sample corpus |
