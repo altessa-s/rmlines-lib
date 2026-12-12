@@ -6752,16 +6752,19 @@ static void independent_text_fragments_keep_file_order_and_ids(void) {
 
     rm_edit_session* s = open_page(&page);
     size_t size = 0;
+    const uint8_t* bytes = nullptr;
     if (s) {
       RM_CHECK(rm_edit_replace_text(s, 2, 0, "X", (rm_item_id){3, 100},
                                     nullptr) == RM_OK,
                "insert between the fragments");
-      check_fragment_text(rm_edit_bytes(s, &size), size, "insert", "ABXCD",
+      bytes = rm_edit_bytes(s, &size);
+      check_fragment_text(bytes, size, "insert", "ABXCD",
                           (rm_crdt_id[]){a, b, x, c, d}, 5);
       RM_CHECK(
           rm_edit_replace_text(s, 3, 1, "", (rm_item_id){0}, nullptr) == RM_OK,
           "delete the first character of the second fragment");
-      check_fragment_text(rm_edit_bytes(s, &size), size, "delete", "ABXD",
+      bytes = rm_edit_bytes(s, &size);
+      check_fragment_text(bytes, size, "delete", "ABXD",
                           (rm_crdt_id[]){a, b, x, d}, 4);
     }
     rm_edit_close(s);
@@ -6771,7 +6774,8 @@ static void independent_text_fragments_keep_file_order_and_ids(void) {
       RM_CHECK(
           rm_edit_replace_text(s, 0, 1, "", (rm_item_id){0}, nullptr) == RM_OK,
           "delete the first character of the page");
-      check_fragment_text(rm_edit_bytes(s, &size), size, "delete first", "BCD",
+      bytes = rm_edit_bytes(s, &size);
+      check_fragment_text(bytes, size, "delete first", "BCD",
                           (rm_crdt_id[]){b, c, d}, 3);
     }
     rm_edit_close(s);
@@ -6965,6 +6969,38 @@ static size_t scene_info_tags(const uint8_t* bytes, size_t size, uint32_t* tags,
   return count;
 }
 
+/* After a layer is added, tag 1 of the SceneInfo names the new layer and
+   every field after it keeps the bytes the tablet wrote. */
+static void check_scene_info_after_new_layer(const uint8_t* bytes,
+                                             size_t size) {
+  block_view blocks[16];
+  size_t n = blocks_of(bytes, size, blocks, 16);
+  const block_view* info = nullptr;
+  for (size_t i = 0; i < n; ++i)
+    if (blocks[i].type == RM_BLOCK_SCENE_INFO) info = &blocks[i];
+  RM_CHECK(info != nullptr, "the SceneInfo is still there");
+  if (!info) return;
+  rm_reader r = {.data = info->body, .size = info->length};
+  rm_reader field = {0};
+  RM_CHECK(rm_match_tag(&r, 1, RM_TAG_LENGTH4) &&
+               rm_read_subblock(&r, &field) == RM_OK,
+           "tag 1 leads the SceneInfo");
+  rm_crdt_id stamp = RM_CRDT_NONE, layer = RM_CRDT_NONE;
+  RM_CHECK(rm_read_crdt(&field, 1, &stamp) == RM_OK &&
+               rm_read_crdt(&field, 2, &layer) == RM_OK,
+           "tag 1 reads as a stamp and a layer");
+  RM_CHECK(rm_stamp_newer(stamp, rm_crdt_make(0, 0)),
+           "tag 1 carries a stamp newer than the tablet's");
+  RM_CHECK(rm_crdt_equal(layer, rm_crdt_make(1, 600)),
+           "tag 1 names the new layer, not %llu:%llu",
+           (unsigned long long)layer.author, (unsigned long long)layer.counter);
+  constexpr size_t kTag1 = 11;
+  RM_CHECK(info->length - r.offset == sizeof SCENE_INFO_7_BEFORE_6 - kTag1 &&
+               memcmp(info->body + r.offset, SCENE_INFO_7_BEFORE_6 + kTag1,
+                      sizeof SCENE_INFO_7_BEFORE_6 - kTag1) == 0,
+           "the fields after tag 1 keep their bytes");
+}
+
 static void scene_info_with_tag_7_before_6_survives_edits(void) {
   rm_buf page;
   start_page(&page);
@@ -7009,6 +7045,7 @@ static void scene_info_with_tag_7_before_6_survives_edits(void) {
                  tags[3] == 7 && tags[4] == 6,
              "adding a layer keeps the order 1, 2, 3, 7, 6");
     RM_CHECK(!unchanged, "adding a layer rewrites the current layer");
+    check_scene_info_after_new_layer(bytes, size);
     rm_page* after = parse(bytes, size);
     RM_CHECK(after && after->has_paper_size && after->paper_size.width == 1620,
              "the paper size reads after the new layer");
