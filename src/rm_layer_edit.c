@@ -121,10 +121,13 @@ typedef struct ordered_scene_state {
   uint32_t field_mask;
 } ordered_scene_state;
 
-/* Follow the fields in tablet order to check which values remain readable
- * after a current-layer edit. The firmware reads tags 1, 2, 3, 5, 6, 7, 8, 9
- * in that order and steps past a tag that is not next, so a field out of
- * place is never reached; this mirrors that walk. */
+/* Follow the fields in the order 1, 2, 3, 5, 6, 7, 8, 9, stepping past a tag
+ * that is not next, as a strict reader of that order would; such a reader
+ * never reaches a field out of place. Whether the firmware reads that way is
+ * not known: the tablet itself writes tag 7 before tag 6 on some Paper Pro
+ * pages. The walk is a guard only: a current-layer edit must leave every
+ * field as reachable under it as before, which holds when the edit keeps the
+ * order of the fields. */
 static void read_ordered_block(rm_reader body, ordered_scene_state* out) {
   static constexpr uint32_t kOrder[8] = {1, 2, 3, 5, 6, 7, 8, 9};
   for (size_t i = 0; i < sizeof kOrder / sizeof *kOrder; i += 1) {

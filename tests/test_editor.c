@@ -6685,6 +6685,339 @@ static void replacing_sample_paragraphs_preserves_character_ids(void) {
   }
 }
 
+/* Two fragments of typed text, each written with no left or right
+   neighbour, as Weft and a copy from another notebook leave them: the
+   fragments read in the file's order whichever has the higher ID, and an
+   insertion or a deletion keeps the ID of every character it does not
+   touch. */
+static void root_text_page_of_fragments(rm_buf* page, rm_crdt_id first,
+                                        rm_crdt_id second) {
+  rm_buf rows = {0}, list = {0}, items = {0}, root = {0}, pos = {0};
+  start_page(page);
+  append_layer(page, SHOWN, false, rm_crdt_make(1, 12));
+  rm_write_varuint(&rows, 2);
+  append_text_row_item(&rows, first, RM_CRDT_NONE, RM_CRDT_NONE, 0, "AB", 1);
+  append_text_row_item(&rows, second, RM_CRDT_NONE, RM_CRDT_NONE, 0, "CD", 1);
+  rm_write_block(&list, 1, rows.bytes, rows.count);
+  rm_write_block(&items, 1, list.bytes, list.count);
+  rm_write_id(&root, 1, RM_CRDT_NONE);
+  rm_write_block(&root, 2, items.bytes, items.count);
+  rm_write_f64(&pos, -468);
+  rm_write_f64(&pos, 234);
+  rm_write_block(&root, 3, pos.bytes, pos.count);
+  append_block(page, RM_BLOCK_ROOT_TEXT, 1, 1, root.bytes, root.count);
+  rm_buf_free(&rows);
+  rm_buf_free(&list);
+  rm_buf_free(&items);
+  rm_buf_free(&root);
+  rm_buf_free(&pos);
+}
+
+static void check_fragment_text(const uint8_t* bytes, size_t size,
+                                const char* label, const char* text,
+                                const rm_crdt_id* ids, size_t count) {
+  rm_page* page = nullptr;
+  rmi_text_flat_map map = {0};
+  RM_CHECK(rmi_parse_page_with_edit_state(bytes, size, &page, &map, nullptr,
+                                          nullptr) == RM_OK,
+           "%s: the page reads", label);
+  if (page) {
+    RM_CHECK_EQ_SIZE(page->text.paragraph_count, 1, "%s: one paragraph", label);
+    if (page->text.paragraph_count == 1)
+      RM_CHECK_EQ_STR(page->text.paragraphs[0].text.bytes,
+                      page->text.paragraphs[0].text.length, text,
+                      "%s: the text", label);
+  }
+  RM_CHECK_EQ_SIZE(map.count, count, "%s: one ID per character", label);
+  for (size_t i = 0; i < count && i < map.count; ++i)
+    RM_CHECK(rm_crdt_equal(map.ids[i], ids[i]),
+             "%s: character %zu keeps ID %llu:%llu", label, i,
+             (unsigned long long)ids[i].author,
+             (unsigned long long)ids[i].counter);
+  rmi_text_flat_map_free(&map);
+  rm_page_free(page);
+}
+
+static void independent_text_fragments_keep_file_order_and_ids(void) {
+  for (int swap = 0; swap < 2; ++swap) {
+    rm_crdt_id ab = swap ? rm_crdt_make(2, 50) : rm_crdt_make(1, 10);
+    rm_crdt_id cd = swap ? rm_crdt_make(1, 10) : rm_crdt_make(2, 20);
+    rm_crdt_id a = ab, b = rm_crdt_make(ab.author, ab.counter + 1);
+    rm_crdt_id c = cd, d = rm_crdt_make(cd.author, cd.counter + 1);
+    rm_crdt_id x = rm_crdt_make(3, 100);
+    rm_buf page;
+    root_text_page_of_fragments(&page, ab, cd);
+    check_fragment_text(page.bytes, page.count, "fragments", "ABCD",
+                        (rm_crdt_id[]){a, b, c, d}, 4);
+
+    rm_edit_session* s = open_page(&page);
+    size_t size = 0;
+    if (s) {
+      RM_CHECK(rm_edit_replace_text(s, 2, 0, "X", (rm_item_id){3, 100},
+                                    nullptr) == RM_OK,
+               "insert between the fragments");
+      check_fragment_text(rm_edit_bytes(s, &size), size, "insert", "ABXCD",
+                          (rm_crdt_id[]){a, b, x, c, d}, 5);
+      RM_CHECK(
+          rm_edit_replace_text(s, 3, 1, "", (rm_item_id){0}, nullptr) == RM_OK,
+          "delete the first character of the second fragment");
+      check_fragment_text(rm_edit_bytes(s, &size), size, "delete", "ABXD",
+                          (rm_crdt_id[]){a, b, x, d}, 4);
+    }
+    rm_edit_close(s);
+
+    s = open_page(&page);
+    if (s) {
+      RM_CHECK(
+          rm_edit_replace_text(s, 0, 1, "", (rm_item_id){0}, nullptr) == RM_OK,
+          "delete the first character of the page");
+      check_fragment_text(rm_edit_bytes(s, &size), size, "delete first", "BCD",
+                          (rm_crdt_id[]){b, c, d}, 3);
+    }
+    rm_edit_close(s);
+    rm_buf_free(&page);
+  }
+}
+
+/* A text row of one author's run, with a format code after its string
+   when code is not zero. */
+static void append_face_row(rm_buf* rows, uint64_t id, uint64_t left,
+                            const char* text, uint32_t code) {
+  rm_buf value = {0}, row = {0};
+  rm_write_string(&value, text);
+  if (code) {
+    rm_write_tag(&value, 2, RM_TAG_BYTE4);
+    rm_write_u32(&value, code);
+  }
+  rm_write_id(&row, 2, rm_crdt_make(1, id));
+  rm_write_id(&row, 3, left ? rm_crdt_make(1, left) : RM_CRDT_NONE);
+  rm_write_id(&row, 4, RM_CRDT_NONE);
+  rm_write_tag(&row, 5, RM_TAG_BYTE4);
+  rm_write_u32(&row, 0);
+  rm_write_tag(&row, 6, RM_TAG_LENGTH4);
+  rm_write_u32(&row, (uint32_t)value.count);
+  rm_buf_append(&row, value.bytes, value.count);
+  rm_write_block(rows, 0, row.bytes, row.count);
+  rm_buf_free(&value);
+  rm_buf_free(&row);
+}
+
+typedef struct expected_face {
+  int start, end;
+  bool bold, italic;
+} expected_face;
+
+static void check_faces(const uint8_t* bytes, size_t size, const char* label,
+                        const char* text, const expected_face* want,
+                        size_t count) {
+  rm_page* page = parse(bytes, size);
+  RM_CHECK(page != nullptr, "%s: the page reads", label);
+  if (!page || page->text.paragraph_count != 1) {
+    RM_CHECK(false, "%s: one paragraph", label);
+    rm_page_free(page);
+    return;
+  }
+  const rm_paragraph* p = &page->text.paragraphs[0];
+  RM_CHECK_EQ_STR(p->text.bytes, p->text.length, text, "%s: the text", label);
+  RM_CHECK_EQ_SIZE(p->face_count, count, "%s: the faces", label);
+  for (size_t i = 0; i < count && i < p->face_count; ++i)
+    RM_CHECK(
+        p->faces[i].start == want[i].start && p->faces[i].end == want[i].end &&
+            p->faces[i].bold == want[i].bold &&
+            p->faces[i].italic == want[i].italic,
+        "%s: face %zu is [%d,%d)%s%s", label, i, want[i].start, want[i].end,
+        want[i].bold ? " bold" : "", want[i].italic ? " italic" : "");
+  rm_page_free(page);
+}
+
+/* Bold and italic that overlap, as Weft writes them: bold over "bbcc",
+   italic over "ccdd". An edit away from their ends moves them and keeps
+   them apart. Which face a character typed exactly at an end takes is
+   left out: the tablet's rule there is not known. */
+static void overlapping_bold_and_italic_survive_edits(void) {
+  rm_buf page, rows = {0}, list = {0}, items = {0}, root = {0}, pos = {0};
+  start_page(&page);
+  append_layer(&page, SHOWN, false, rm_crdt_make(1, 2));
+  rm_write_varuint(&rows, 9);
+  append_face_row(&rows, 10, 0, "aa", 0);
+  append_face_row(&rows, 12, 11, "", 1);
+  append_face_row(&rows, 13, 12, "bb", 0);
+  append_face_row(&rows, 15, 14, "", 3);
+  append_face_row(&rows, 16, 15, "cc", 0);
+  append_face_row(&rows, 18, 17, "", 2);
+  append_face_row(&rows, 19, 18, "dd", 0);
+  append_face_row(&rows, 21, 20, "", 4);
+  append_face_row(&rows, 22, 21, "ee", 0);
+  rm_write_block(&list, 1, rows.bytes, rows.count);
+  rm_write_block(&items, 1, list.bytes, list.count);
+  rm_write_id(&root, 1, RM_CRDT_NONE);
+  rm_write_block(&root, 2, items.bytes, items.count);
+  rm_write_f64(&pos, -468);
+  rm_write_f64(&pos, 234);
+  rm_write_block(&root, 3, pos.bytes, pos.count);
+  append_block(&page, RM_BLOCK_ROOT_TEXT, 1, 1, root.bytes, root.count);
+  check_faces(page.bytes, page.count, "written", "aabbccddee",
+              (expected_face[]){
+                  {2, 4, true, false}, {4, 6, true, true}, {6, 8, false, true}},
+              3);
+
+  struct {
+    size_t at, removed;
+    const char* inserted;
+    const char* text;
+    expected_face faces[3];
+  } edits[] = {
+      {0,
+       0,
+       "Q",
+       "Qaabbccddee",
+       {{3, 5, true, false}, {5, 7, true, true}, {7, 9, false, true}}},
+      {0,
+       1,
+       "Z",
+       "Zabbccddee",
+       {{2, 4, true, false}, {4, 6, true, true}, {6, 8, false, true}}},
+      {3,
+       0,
+       "X",
+       "aabXbccddee",
+       {{2, 5, true, false}, {5, 7, true, true}, {7, 9, false, true}}},
+      {5,
+       0,
+       "Y",
+       "aabbcYcddee",
+       {{2, 4, true, false}, {4, 7, true, true}, {7, 9, false, true}}},
+      {7,
+       0,
+       "W",
+       "aabbccdWdee",
+       {{2, 4, true, false}, {4, 6, true, true}, {6, 9, false, true}}},
+      {9,
+       1,
+       "E",
+       "aabbccddeE",
+       {{2, 4, true, false}, {4, 6, true, true}, {6, 8, false, true}}},
+      {10,
+       0,
+       "!",
+       "aabbccddee!",
+       {{2, 4, true, false}, {4, 6, true, true}, {6, 8, false, true}}},
+  };
+  for (size_t k = 0; k < sizeof edits / sizeof *edits; ++k) {
+    rm_edit_session* s = open_page(&page);
+    if (!s) continue;
+    RM_CHECK(rm_edit_replace_text(s, edits[k].at, edits[k].removed,
+                                  edits[k].inserted, (rm_item_id){2, 100},
+                                  nullptr) == RM_OK,
+             "replace %zu at %zu with %s", edits[k].removed, edits[k].at,
+             edits[k].inserted);
+    size_t size = 0;
+    const uint8_t* bytes = rm_edit_bytes(s, &size);
+    check_faces(bytes, size, edits[k].text, edits[k].text, edits[k].faces, 3);
+    rm_edit_close(s);
+  }
+  rm_buf_free(&page);
+  rm_buf_free(&rows);
+  rm_buf_free(&list);
+  rm_buf_free(&items);
+  rm_buf_free(&root);
+  rm_buf_free(&pos);
+}
+
+/* A SceneInfo the tablet wrote with tag 7 before tag 6 and no tag 5, and a
+   rectangle in tag 6, as on 27 of 864 Paper Pro pages: an edit of a stroke
+   beside it leaves its bytes alone, and adding a layer rewrites tag 1 and
+   keeps the order of the rest. */
+static const uint8_t SCENE_INFO_7_BEFORE_6[] = {
+    0x1c, 6, 0,    0,    0,    0x1f, 0,    0,    0x2f, 0,    0,
+    0x2c, 5, 0,    0,    0,    0x1f, 0,    0,    0x21, 1,    0x3c,
+    5,    0, 0,    0,    0x1f, 0,    0,    0x21, 1,    0x7c, 0x10,
+    0,    0, 0,    0,    0,    0,    0,    0,    0x50, 0x99, 0x40,
+    0,    0, 0,    0,    0,    0xe0, 0xa0, 0x40, 0x6c, 0x28, 0,
+    0,    0, 0x1f, 0,    0,    0x2c, 0x20, 0,    0,    0,    0,
+    0,    0, 0,    0,    0,    0xf0, 0x3f, 0,    0,    0,    0,
+    0,    0, 0,    0x40, 0,    0,    0,    0,    0,    0,    0x08,
+    0x40, 0, 0,    0,    0,    0,    0,    0x10, 0x40};
+
+/* The tags of the page's SceneInfo in their order, and whether its bytes
+   are the ones written. */
+static size_t scene_info_tags(const uint8_t* bytes, size_t size, uint32_t* tags,
+                              size_t capacity, bool* unchanged) {
+  block_view blocks[16];
+  size_t n = blocks_of(bytes, size, blocks, 16), count = 0;
+  *unchanged = false;
+  for (size_t i = 0; i < n; ++i) {
+    if (blocks[i].type != RM_BLOCK_SCENE_INFO) continue;
+    *unchanged = blocks[i].length == sizeof SCENE_INFO_7_BEFORE_6 &&
+                 memcmp(blocks[i].body, SCENE_INFO_7_BEFORE_6,
+                        sizeof SCENE_INFO_7_BEFORE_6) == 0;
+    rm_reader r = {.data = blocks[i].body, .size = blocks[i].length};
+    while (rm_reader_remaining(&r) > 0 && count < capacity) {
+      uint32_t tag;
+      uint8_t type;
+      rm_reader value = {0};
+      if (rm_read_tag(&r, &tag, &type) != RM_OK ||
+          rmi_skip_tagged_value(&r, type, &value) != RM_OK)
+        break;
+      tags[count++] = tag;
+    }
+  }
+  return count;
+}
+
+static void scene_info_with_tag_7_before_6_survives_edits(void) {
+  rm_buf page;
+  start_page(&page);
+  append_layer(&page, SHOWN, false, rm_crdt_make(1, 12));
+  append_block(&page, RM_BLOCK_SCENE_INFO, 0, 1, SCENE_INFO_7_BEFORE_6,
+               sizeof SCENE_INFO_7_BEFORE_6);
+  append_stroke(&page, rm_crdt_make(1, 30), SHOWN, RM_TOOL_FINELINER_2);
+  append_stroke(&page, rm_crdt_make(1, 31), SHOWN, RM_TOOL_FINELINER_2);
+  rm_page* read = parse(page.bytes, page.count);
+  RM_CHECK(read && read->skipped_blocks == 0 && read->has_paper_size &&
+               read->paper_size.width == 1620 &&
+               read->paper_size.height == 2160,
+           "the paper size is read from tag 7 ahead of tag 6");
+  rm_page_free(read);
+
+  uint32_t tags[8];
+  bool unchanged = false;
+  size_t size = 0;
+  rm_edit_session* s = open_page(&page);
+  if (s) {
+    RM_CHECK(rm_edit_transform_stroke(
+                 s, (rm_item_id){1, 30}, (rm_item_id){1, 500},
+                 (rm_edit_transform){1, 0, 0, 1, 10, 20}, nullptr) == RM_OK,
+             "move the stroke beside the SceneInfo");
+    rm_item_id erased = {1, 31};
+    RM_CHECK(rm_edit_erase(s, &erased, 1, nullptr) == RM_OK,
+             "erase the other stroke");
+    const uint8_t* bytes = rm_edit_bytes(s, &size);
+    scene_info_tags(bytes, size, tags, 8, &unchanged);
+    RM_CHECK(unchanged, "the SceneInfo keeps its bytes through stroke edits");
+  }
+  rm_edit_close(s);
+
+  s = open_page(&page);
+  if (s) {
+    RM_CHECK(
+        rm_edit_add_layer(s, 0, "L2", (rm_item_id){1, 600}, nullptr) == RM_OK,
+        "add a layer");
+    const uint8_t* bytes = rm_edit_bytes(s, &size);
+    size_t n = scene_info_tags(bytes, size, tags, 8, &unchanged);
+    RM_CHECK(n == 5 && tags[0] == 1 && tags[1] == 2 && tags[2] == 3 &&
+                 tags[3] == 7 && tags[4] == 6,
+             "adding a layer keeps the order 1, 2, 3, 7, 6");
+    RM_CHECK(!unchanged, "adding a layer rewrites the current layer");
+    rm_page* after = parse(bytes, size);
+    RM_CHECK(after && after->has_paper_size && after->paper_size.width == 1620,
+             "the paper size reads after the new layer");
+    rm_page_free(after);
+  }
+  rm_edit_close(s);
+  rm_buf_free(&page);
+}
+
 int main(void) {
   translating_each_sample_stroke_preserves_its_page();
   replacing_sample_paragraphs_preserves_character_ids();
@@ -6767,5 +7100,8 @@ int main(void) {
   codex_rv43_r2_regression_checks();
   claude_rv45_regression_checks();
   codex_rv46_regression_checks();
+  independent_text_fragments_keep_file_order_and_ids();
+  overlapping_bold_and_italic_survive_edits();
+  scene_info_with_tag_7_before_6_survives_edits();
   return rm_test_report("editor");
 }
