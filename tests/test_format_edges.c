@@ -532,7 +532,25 @@ static void cross_root_links(void) {
   rm_buf_free(&page);
 }
 
-static void disjoint_roots_compose_in_wire_order(void) {
+/* Paper Pro Move 3.30 reads unlinked text roots by ascending identifier,
+ * not by their order in the file: a root written first with the larger
+ * counter follows the other one. */
+static void disjoint_roots_follow_identifier_order(void) {
+  rm_buf page;
+  start_page(&page);
+  const record larger = {.id = {.author = 1, .counter = 5000},
+                         .text = "EARLIER "};
+  const record smaller = {.id = {.author = 1, .counter = 20}, .text = "SHOWN"};
+  append_root_text(&page, &larger, 1, 936, NAN);
+  append_root_text(&page, &smaller, 1, 740, NAN);
+  rm_page* parsed = parse(page.bytes, page.count);
+  expect_lines(parsed, (const char*[]){"SHOWNEARLIER "}, 1,
+               "the larger identifier follows whatever the file order");
+  rm_page_free(parsed);
+  rm_buf_free(&page);
+}
+
+static void disjoint_roots_compose(void) {
   rm_buf page;
   start_page(&page);
   const record earlier = {.id = {.author = 1, .counter = 20},
@@ -1796,6 +1814,124 @@ static void paper_pro_first_column(void) {
   rm_edit_close(session);
   rm_buf_free(&info);
   rm_buf_free(&page);
+}
+
+/* Pages opened on a Paper Pro Move 3.30; tests/fixtures/roots/README.md
+ * lists what each holds. The text is what the tablet showed. */
+/* Outside what the captures show the roots keep their file order: an
+ * empty second root, a run of drops, a right link, a cycle through a drop,
+ * an AuthorIds entry that is not field 0. */
+static void independent_roots_outside_the_captures(void) {
+  const record chain[4] = {
+      {.id = {.counter = 50, .author = 1}, .text = "A"},
+      {.id = {.counter = 30, .author = 1},
+       .left = {.counter = 50, .author = 1},
+       .text = "B"},
+      {.id = {.counter = 20, .author = 1},
+       .left = {.counter = 30, .author = 1},
+       .text = "C"},
+      {.id = {.counter = 60, .author = 1},
+       .left = {.counter = 20, .author = 1},
+       .text = "D"},
+  };
+  rm_buf page;
+  start_page(&page);
+  append_root_text(&page, chain, 4, 936, NAN);
+  append_root_text(&page, nullptr, 0, 936, NAN);
+  rm_page* parsed = parse(page.bytes, page.count);
+  expect_lines(parsed, (const char*[]){"ABCD"}, 1, "an empty second root");
+  RM_CHECK(parsed && parsed->skipped_blocks == 0, "empty root loses nothing");
+  rm_page_free(parsed);
+  const record y = {.id = {.counter = 40, .author = 1}, .text = "Y"};
+  append_root_text(&page, &y, 1, 936, NAN);
+  parsed = parse(page.bytes, page.count);
+  expect_lines(parsed, (const char*[]){"ABCDY"}, 1, "a run of drops");
+  rm_page_free(parsed);
+  rm_buf_free(&page);
+
+  const record pinned[2] = {
+      {.id = {.counter = 50, .author = 1},
+       .right = {.counter = 30, .author = 1},
+       .text = "A"},
+      {.id = {.counter = 30, .author = 1},
+       .left = {.counter = 50, .author = 1},
+       .text = "B"},
+  };
+  start_page(&page);
+  append_root_text(&page, pinned, 2, 936, NAN);
+  append_root_text(&page, &y, 1, 936, NAN);
+  parsed = parse(page.bytes, page.count);
+  expect_lines(parsed, (const char*[]){"ABY"}, 1, "a right link");
+  RM_CHECK(parsed && parsed->skipped_blocks == 0, "right link loses nothing");
+  rm_page_free(parsed);
+  rm_buf_free(&page);
+
+  const record cycle[2] = {
+      {.id = {.counter = 50, .author = 1},
+       .left = {.counter = 30, .author = 1},
+       .text = "A"},
+      {.id = {.counter = 30, .author = 1},
+       .left = {.counter = 50, .author = 1},
+       .text = "B"},
+  };
+  start_page(&page);
+  append_root_text(&page, cycle, 2, 936, NAN);
+  append_root_text(&page, &y, 1, 936, NAN);
+  parsed = parse(page.bytes, page.count);
+  expect_lines(parsed, (const char*[]){"YBA"}, 1, "a cycle through a drop");
+  RM_CHECK(parsed && parsed->skipped_blocks == 1, "the cycle is counted");
+  rm_page_free(parsed);
+  rm_buf_free(&page);
+
+  char path[1024];
+  snprintf(path, sizeof path, "%s/roots/e3.rm", RM_FIXTURE_DIR);
+  size_t n = 0;
+  uint8_t* data = rm_test_read_file(path, &n);
+  RM_CHECK(data, "e3 reads");
+  if (!data) return;
+  /* Author 2's entry: tag, length, 16, then sixteen 0xee. */
+  size_t at = 0;
+  for (size_t i = 6; i + 17 <= n && !at; i++) {
+    if (data[i] != 0x10) continue;
+    size_t k = 1;
+    while (k <= 16 && data[i + k] == 0xee) k++;
+    if (k == 17) at = i - 5;
+  }
+  RM_CHECK(at && data[at] == 0x0c, "e3 names author 2 in field 0");
+  if (at) data[at] = 0x1c;
+  parsed = parse(data, n);
+  expect_lines(parsed, (const char*[]){"A2 SHOWNA1 "}, 1,
+               "an entry outside field 0 leaves author 2 unnamed");
+  rm_page_free(parsed);
+  free(data);
+}
+
+static void independent_root_captures(void) {
+  static const struct {
+    const char* name;
+    const char* text;
+  } cases[] = {
+      {"a", "SHOWNEARLIER "},  {"b", "EARLIER SHOWN"},
+      {"c", "SHOWNEARLIER "},  {"d1", "SHOWNY X1 X3 "},
+      {"d2", "SHOWNX1 Y X3 "}, {"e1", "A2 SHOWNA1 "},
+      {"e2", "A2 SHOWNA1 "},   {"e3", "SHOWNA1 A2 "},
+      {"e4", "A2 SHOWNA1 "},   {"f", "SHOWNX1 X2 X3 Y "},
+  };
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+    char path[1024];
+    snprintf(path, sizeof path, "%s/roots/%s.rm", RM_FIXTURE_DIR,
+             cases[i].name);
+    size_t n = 0;
+    uint8_t* data = rm_test_read_file(path, &n);
+    RM_CHECK(data, "%s reads", cases[i].name);
+    if (!data) continue;
+    rm_page* page = parse(data, n);
+    expect_lines(page, &cases[i].text, 1, cases[i].name);
+    RM_CHECK(page && page->skipped_blocks == 0, "%s loses nothing",
+             cases[i].name);
+    rm_page_free(page);
+    free(data);
+  }
 }
 
 static void repeated_root_captures(void) {
@@ -3626,7 +3762,8 @@ int main(void) {
   insertion_after_a_deleted_character_counts_scalars();
   glyph_range_edits_preserve_field_order();
   cross_root_links();
-  disjoint_roots_compose_in_wire_order();
+  disjoint_roots_compose();
+  disjoint_roots_follow_identifier_order();
   edit_root_without_lists();
   repeated_node_fields_use_the_winning_stamp();
   stale_group_links_do_not_discard_sibling_order();
@@ -3639,6 +3776,8 @@ int main(void) {
   unlinked_children_inherit_layer_visibility();
   paper_pro_first_column();
   repeated_root_captures();
+  independent_root_captures();
+  independent_roots_outside_the_captures();
   scene_preferences_follow_stamps();
   preferred_layout_defaults_follow_the_winning_mode();
   attachment_name_follows_stamp();
