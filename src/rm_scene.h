@@ -118,6 +118,8 @@ typedef struct rmi_scene_event {
   rmi_item_kind kind;
 } rmi_scene_event;
 
+/* One AuthorIds (0x09) entry: the page author index CRDT identifiers carry
+ * and the UUID it stands for, in the byte order the block stores. */
 typedef struct rmi_author_id {
   uint16_t author;
   uint8_t uuid[16];

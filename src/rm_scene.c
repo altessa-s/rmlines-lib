@@ -1953,10 +1953,11 @@ done:
  * the file. */
 typedef struct chain_head {
   const uint8_t* uuid; /* null for an author the table does not name */
-  uint64_t counter;
-  size_t row;
+  uint64_t counter;    /* the record's counter */
+  size_t row;          /* the record's row in the composed roots */
 } chain_head;
 
+/* qsort comparator for chain_head, in the order described above. */
 static int compare_chain_heads(const void* a, const void* b) {
   const chain_head* x = a;
   const chain_head* y = b;
@@ -1970,12 +1971,17 @@ static int compare_chain_heads(const void* a, const void* b) {
   return 0;
 }
 
+/* The identifiers one text row covers: one author's counters from `first`
+ * to `last`, both included. `root` names what owns the range: the row's
+ * root in roots_are_disjoint, the row itself in rows_for_independent_roots.
+ */
 typedef struct root_range {
   uint8_t author;
   uint64_t first, last;
   size_t root;
 } root_range;
 
+/* qsort comparator for root_range: by author, then by first counter. */
 static int compare_root_ranges(const void* a, const void* b) {
   const root_range* x = a;
   const root_range* y = b;
