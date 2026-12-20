@@ -502,7 +502,37 @@ static void glyph_range_edits_preserve_field_order(void) {
   }
 }
 
-static void edits_use_the_displayed_root(void) {
+static void cross_root_links(void) {
+  rm_buf page;
+  start_page(&page);
+  record run = {.id = rm_crdt_make(1, 40), .text = "AéB"};
+  record middle = {.id = rm_crdt_make(2, 50),
+                   .left = rm_crdt_make(1, 41),
+                   .right = rm_crdt_make(1, 42),
+                   .text = "X"};
+  append_root_text(&page, &run, 1, 936, NAN);
+  append_layer(&page);
+  append_root_text(&page, &middle, 1, 936, NAN);
+  append_root_text(&page, &run, 1, 936, NAN);
+  rm_page* parsed = parse(page.bytes, page.count);
+  expect_lines(parsed, (const char*[]){"AéXB"}, 1,
+               "cross-root pins and repeated UTF-8 run");
+  RM_CHECK(parsed && !parsed->skipped_blocks, "already established interval");
+  rm_page_free(parsed);
+  rm_buf_free(&page);
+
+  start_page(&page);
+  run.left = middle.id;
+  append_root_text(&page, &run, 1, 936, NAN);
+  append_root_text(&page, &middle, 1, 936, NAN);
+  parsed = parse(page.bytes, page.count);
+  RM_CHECK(parsed && parsed->has_text && parsed->skipped_blocks == 1,
+           "cyclic cross-root links");
+  rm_page_free(parsed);
+  rm_buf_free(&page);
+}
+
+static void disjoint_roots_compose_in_wire_order(void) {
   rm_buf page;
   start_page(&page);
   const record earlier = {.id = {.author = 1, .counter = 20},
@@ -512,32 +542,31 @@ static void edits_use_the_displayed_root(void) {
                         .text = "no origin"};
 
   append_root_text(&page, &earlier, 1, 740, NAN);
-  size_t prefix = page.count;
   append_root_text(&page, &visible, 1, 936, NAN);
 
   rm_page* parsed = parse(page.bytes, page.count);
-  expect_lines(parsed, (const char*[]){"shown"}, 1,
-               "last root with a finite origin");
+  expect_lines(parsed, (const char*[]){"earliershown"}, 1,
+               "both roots with finite origins");
   rm_page_free(parsed);
 
   rm_edit_session* session = nullptr;
   RM_CHECK(rm_edit_open(page.bytes, page.count, &session, nullptr) == RM_OK,
            "open repeated roots");
-  RM_CHECK(rm_edit_replace_text(session, 5, 0, "!", (rm_item_id){1, 100},
-                                nullptr) == RM_OK,
-           "edit displayed root");
+  RM_CHECK(rm_edit_replace_text(session, 12, 0, "!", (rm_item_id){1, 100},
+                                nullptr) == RM_ERR_UNVERIFIED,
+           "text edits need a single root");
   size_t size = 0;
   const uint8_t* bytes = rm_edit_bytes(session, &size);
   parsed = parse(bytes, size);
-  expect_lines(parsed, (const char*[]){"shown!"}, 1, "edited displayed root");
-  RM_CHECK(size >= prefix && memcmp(bytes, page.bytes, prefix) == 0,
-           "the earlier root survives byte for byte");
+  expect_lines(parsed, (const char*[]){"earliershown"}, 1, "refused edit");
+  RM_CHECK(size == page.count && memcmp(bytes, page.bytes, size) == 0,
+           "both roots survive byte for byte");
   rm_page_free(parsed);
   rm_edit_close(session);
   append_root_text(&page, &later, 1, NAN, NAN);
   parsed = parse(page.bytes, page.count);
-  expect_lines(parsed, (const char*[]){"shown"}, 1,
-               "a nonfinite origin leaves the preceding root visible");
+  expect_lines(parsed, (const char*[]){"earliershown"}, 1,
+               "a nonfinite origin leaves the preceding roots visible");
   RM_CHECK(parsed && parsed->skipped_blocks == 1,
            "the unpublished root is counted");
   rm_page_free(parsed);
@@ -1723,6 +1752,128 @@ static void unlinked_children_inherit_layer_visibility(void) {
     rm_buf_free(&event);
     rm_buf_free(&parent_field);
     rm_buf_free(&b);
+    free(data);
+  }
+}
+
+static void paper_pro_first_column(void) {
+  rm_buf page, info = {0};
+  start_page(&page);
+  append_layer(&page);
+  const uint8_t point[14] = {0}, rect[32] = {0}, wide = 2;
+  append_one_point_stroke(&page, 2, LAYER, rm_crdt_make(1, 30), point,
+                          sizeof point, nullptr, 0);
+  rm_crdt_id stamp = rm_crdt_make(1, 50);
+  rm_subblock_mark layer = rm_buf_begin_subblock(&info, 1);
+  rm_write_id(&info, 1, stamp);
+  rm_write_id(&info, 2, LAYER);
+  rm_buf_end_subblock(&info, layer);
+  rm_write_stamped_u8(&info, 2, stamp, 1);
+  rm_write_stamped_u8(&info, 3, stamp, 1);
+  rm_subblock_mark canvas = rm_buf_begin_subblock(&info, 7);
+  rm_write_f64(&info, 1620);
+  rm_write_f64(&info, 2160);
+  rm_buf_end_subblock(&info, canvas);
+  rm_write_stamped_block(&info, 6, stamp, rect, sizeof rect);
+  rm_write_stamped_block(&info, 9, stamp, &wide, 1);
+  rm_write_top_block(&page, RM_BLOCK_SCENE_INFO, 1, 1, info.bytes, info.count);
+  rm_edit_session* session = nullptr;
+  RM_CHECK(rm_edit_open(page.bytes, page.count, &session, nullptr) == RM_OK,
+           "open ink-only page");
+  RM_CHECK(rm_edit_replace_text(session, 0, 0, "X", (rm_item_id){1, 901},
+                                nullptr) == RM_OK,
+           "first text");
+  rm_page* parsed = session_page(session);
+  RM_CHECK(
+      parsed && parsed->stroke_count == 1 && parsed->has_text &&
+          parsed->text.column_width == rm_text_column_width(RM_COLUMN_WIDE),
+      "wide column after 7,6");
+  size_t size;
+  const uint8_t* bytes = rm_edit_bytes(session, &size);
+  RM_CHECK(size > page.count && !memcmp(bytes, page.bytes, page.count),
+           "ink and SceneInfo unchanged through tag 9");
+  rm_page_free(parsed);
+  rm_edit_close(session);
+  rm_buf_free(&info);
+  rm_buf_free(&page);
+}
+
+static void repeated_root_captures(void) {
+  /* Counters in display order. X belongs to author 3, all others to 2.
+   * For rejected captures the preview is our deterministic fallback. */
+  static const struct {
+    const char* name;
+    const char* text;
+    uint8_t counters[6];
+    size_t lost;
+    rm_status open_status;
+  } cases[] = {
+      {"different-left-0", "ABCD", {40, 41, 42, 43}, 1, RM_ERR_INCOMPLETE_PAGE},
+      {"different-left-1", "ABCD", {40, 41, 42, 43}, 1, RM_ERR_INCOMPLETE_PAGE},
+      {"extra-middle-1",
+       "ABXCD",
+       {42, 43, 47, 40, 41},
+       1,
+       RM_ERR_INCOMPLETE_PAGE},
+      {"extra-same-0", "ABCD", {42, 43, 40, 41}, 1, RM_ERR_INCOMPLETE_PAGE},
+      {"extra-same-1", "CQAB", {40, 41, 42, 43}, 1, RM_ERR_INCOMPLETE_PAGE},
+      {"mid-erased-0", "AD", {40, 43}, 1, RM_ERR_INCOMPLETE_PAGE},
+      {"mid-erased-1", "AD", {40, 43}, 1, RM_ERR_INCOMPLETE_PAGE},
+      {"new-mid-1", "ABXCD", {40, 41, 44, 42, 43}, 1, RM_ERR_INCOMPLETE_PAGE},
+      {"new-tail-1", "ABCDX", {40, 41, 42, 43, 44}, 0, RM_OK},
+      {"partial-other-0", "ABCD", {40, 41, 42, 43}, 1, RM_ERR_INCOMPLETE_PAGE},
+      {"partial-other-1", "APQD", {40, 41, 42, 43}, 1, RM_ERR_INCOMPLETE_PAGE},
+      {"partial-same-0", "ABCD", {40, 41, 42, 43}, 0, RM_OK},
+      {"partial-same-1", "ABCD", {40, 41, 42, 43}, 0, RM_OK},
+      {"partial-wider-0", "ABCDEF", {40, 41, 42, 43, 44, 45}, 0, RM_OK},
+      {"partial-wider-1",
+       "ABCDEF",
+       {40, 41, 42, 43, 44, 45},
+       1,
+       RM_ERR_INCOMPLETE_PAGE},
+      {"pin-order-3-1", "ZQAB", {43, 40, 41, 42}, 0, RM_OK},
+      {"pin-order-3-2", "ZQAB", {43, 40, 41, 42}, 0, RM_OK},
+  };
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+    const char* name = cases[i].name;
+    char path[1024];
+    snprintf(path, sizeof path, "%s/weft/%s.rm", RM_FIXTURE_DIR, name);
+    size_t n = 0;
+    uint8_t* data = rm_test_read_file(path, &n);
+    RM_CHECK(data, "%s reads", name);
+    if (!data) continue;
+    rm_page* page = parse(data, n);
+    expect_lines(page, &cases[i].text, 1, name);
+    RM_CHECK(page && page->skipped_blocks == cases[i].lost, "%s loss", name);
+    rm_page_free(page);
+    rmi_scene scene;
+    rm_status status = rmi_scene_read_blocks_ex(data, n, true, &scene, nullptr);
+    RM_CHECK(status == RM_OK, "%s flat map", name);
+    if (status == RM_OK) {
+      size_t len = strlen(cases[i].text);
+      RM_CHECK(scene.text.flat_ids.count == len, "%s ID count", name);
+      for (size_t j = 0; j < len && j < scene.text.flat_ids.count; j++) {
+        rm_crdt_id* id = rm_vec_at(&scene.text.flat_ids, j);
+        RM_CHECK(id->author == (cases[i].text[j] == 'X' ? 3 : 2) &&
+                     id->counter == cases[i].counters[j],
+                 "%s ID %zu", name, j);
+      }
+      rmi_scene_destroy(&scene);
+    }
+    rm_edit_session* session = nullptr;
+    status = rm_edit_open(data, n, &session, nullptr);
+    RM_CHECK(status == cases[i].open_status &&
+                 (session != nullptr) == (cases[i].open_status == RM_OK),
+             "%s edit open", name);
+    if (session) {
+      RM_CHECK(rm_edit_replace_text(session, 0, 0, "!", (rm_item_id){2, 900},
+                                    nullptr) == RM_ERR_UNVERIFIED,
+               "%s refuse text", name);
+      size_t size;
+      const uint8_t* bytes = rm_edit_bytes(session, &size);
+      RM_CHECK(size == n && !memcmp(bytes, data, n), "%s unchanged", name);
+      rm_edit_close(session);
+    }
     free(data);
   }
 }
@@ -3474,7 +3625,8 @@ int main(void) {
   strokes_with_missing_neighbours();
   insertion_after_a_deleted_character_counts_scalars();
   glyph_range_edits_preserve_field_order();
-  edits_use_the_displayed_root();
+  cross_root_links();
+  disjoint_roots_compose_in_wire_order();
   edit_root_without_lists();
   repeated_node_fields_use_the_winning_stamp();
   stale_group_links_do_not_discard_sibling_order();
@@ -3485,6 +3637,8 @@ int main(void) {
   interior_neighbours_order_scalar_edits();
   anchor_registers_follow_independent_stamps();
   unlinked_children_inherit_layer_visibility();
+  paper_pro_first_column();
+  repeated_root_captures();
   scene_preferences_follow_stamps();
   preferred_layout_defaults_follow_the_winning_mode();
   attachment_name_follows_stamp();

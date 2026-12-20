@@ -1754,12 +1754,23 @@ static void apply_styles_newline_only_keys_and_no_leaks(void) {
   append_root_text_styled_block(&file, 200, true, NO_TAIL);
 
   rm_page* p = nullptr;
+  /* Both A-newline-B runs survive with distinct IDs. The middle
+   * paragraph joins the first B to the second A. */
   RM_CHECK(rm_parse_page(file.bytes, file.count, &p, nullptr) == RM_OK &&
-               p != nullptr && p->has_text && p->text.paragraph_count == 2 &&
+               p != nullptr && p->has_text && p->text.paragraph_count == 3 &&
+               p->skipped_blocks == 0 &&
+               p->text.paragraphs[0].text.length == 1 &&
+               p->text.paragraphs[0].text.bytes[0] == 'A' &&
+               p->text.paragraphs[1].text.length == 2 &&
+               !memcmp(p->text.paragraphs[1].text.bytes, "BA", 2) &&
+               p->text.paragraphs[2].text.length == 1 &&
+               p->text.paragraphs[2].text.bytes[0] == 'B' &&
                !p->text.paragraphs[0].has_format &&
                p->text.paragraphs[1].has_format &&
-               p->text.paragraphs[1].format.raw == 2,
-           "only newline-keyed style applies across repeated RootText");
+               p->text.paragraphs[1].format.raw == 2 &&
+               p->text.paragraphs[2].has_format &&
+               p->text.paragraphs[2].format.raw == 2,
+           "only newline-keyed styles apply across repeated RootText");
   rm_page_free(p);
 
   for (size_t k = 0; k < 25; ++k) {
