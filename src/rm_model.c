@@ -129,8 +129,20 @@ bool rmi_pen_color_valid(rm_pen_color color) {
          (int32_t)color <= (int32_t)RM_COLOR_HIGHLIGHTER_GRAY;
 }
 
+/* Highlighter thickness as the tablets write it on firmware 3.30.0.120: the
+ * highlighter has no size menu and records its model's base scale — Paper Pro
+ * 1.2289995, Paper Pure 1.4180763, Paper Pro Move 1.9663551 (device captures,
+ * 2026-12-20). 1.0 stays valid for pages made by other writers. */
+static const double kHighlighterThickness[] = {
+    1.0, 1.2289994955062866, 1.4180762767791748, 1.9663550853729248};
+
 bool rmi_pen_thickness_valid(rm_pen_tool tool, double thickness) {
-  if (rm_pen_tool_is_highlighter(tool)) return thickness == 1.0;
+  if (rm_pen_tool_is_highlighter(tool)) {
+    for (size_t i = 0;
+         i < sizeof kHighlighterThickness / sizeof *kHighlighterThickness; ++i)
+      if (thickness == kHighlighterThickness[i]) return true;
+    return false;
+  }
   return thickness == 1.0 || thickness == 2.0 || thickness == 3.0;
 }
 
@@ -160,6 +172,15 @@ bool rmi_stroke_color_valid(rm_pen_tool tool, rm_pen_color color,
   }
   if (rm_pen_tool_is_eraser(tool)) {
     return !has_argb && color != RM_COLOR_HIGHLIGHT;
+  }
+  /* A custom colour on a pen: the tablet keeps and shows the ARGB on the
+   * fineliner, ballpoint and marker when the palette index is 9, and drops it
+   * on any other index (Paper Pro, 3.30.0.120, device capture 2026-12-20).
+   * Other pens are not verified. */
+  if (color == RM_COLOR_HIGHLIGHT &&
+      (tool == RM_TOOL_FINELINER_2 || tool == RM_TOOL_BALLPOINT_2 ||
+       tool == RM_TOOL_MARKER_2)) {
+    return has_argb;
   }
   if (has_argb) return false;
 

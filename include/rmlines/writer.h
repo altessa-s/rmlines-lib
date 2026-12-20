@@ -95,14 +95,16 @@ typedef struct rm_draft_stroke {
    * accept `RM_COLOR_HIGHLIGHT` + `has_argb` or `{3, 4, 5, 8, 14, 15, 16}`
    * without `has_argb`; erasers accept `0..16` excluding `9` without
    * `has_argb`; drawing pens accept `{0, 1, 2, 6, 7, 10, 11, 12, 13}` without
-   * `has_argb`. */
+   * `has_argb`, and the fineliner, ballpoint and marker (version 2) also
+   * `RM_COLOR_HIGHLIGHT` + `has_argb`. */
   rm_pen_color color;
   /* `tag 8`, 0xAARRGGBB. Allowed only with `RM_COLOR_HIGHLIGHT` (required for
    * `RM_TOOL_SHADER`). */
   bool has_argb;
   uint32_t argb;
-  /* `thicknessScale` — `1.0` for highlighters; `1.0`, `2.0`, or `3.0` for
-   * other tools. */
+  /* `thicknessScale` — for highlighters `1.0` or the value a tablet writes
+   * (Paper Pro 1.2289995, Paper Pure 1.4180763, Paper Pro Move 1.9663551, as
+   * exact doubles); `1.0`, `2.0`, or `3.0` for other tools. */
   double thickness;
   const rm_draft_point* points;
   size_t point_count;
