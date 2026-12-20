@@ -241,7 +241,7 @@ static rm_status load_rows(text_rows* t, rm_reader root) {
 
   t->records = parts.data;
   t->count = parts.count;
-  if (!rm_text_record_order(t->records, t->count, &t->order)) {
+  if (!rm_text_record_order(t->records, t->count, &t->order, nullptr)) {
     status = RM_ERR_OUT_OF_MEMORY;
   }
 
@@ -772,16 +772,16 @@ typedef struct column_setting {
 } column_setting;
 
 /* A page without RootText still has a preferred column. Read it from
- * SceneInfo before creating its first text box. The fields are walked in the
- * firmware's fixed order, as in the layer editor. */
+ * SceneInfo in wire order. Paper Pro pages can put tag 7 before tag 6. */
 static void read_column_setting(rm_reader body, column_setting* column) {
-  static constexpr uint32_t kOrder[8] = {1, 2, 3, 5, 6, 7, 8, 9};
-  for (size_t i = 0; i < sizeof kOrder / sizeof *kOrder; ++i) {
-    uint32_t index = kOrder[i];
-    if (!rm_match_tag(&body, index, RM_TAG_LENGTH4)) continue;
-
+  while (body.offset < body.size) {
+    uint32_t index;
+    uint8_t type;
     rm_reader field = {0};
-    if (rm_read_subblock(&body, &field) != RM_OK) break;
+    if (rm_read_tag(&body, &index, &type) != RM_OK ||
+        rmi_skip_tagged_value(&body, type, &field) != RM_OK)
+      break;
+    if (type != RM_TAG_LENGTH4) continue;
     if (index == 5) {
       uint32_t width, height;
       if (rm_read_u32(&field, &width) == RM_OK &&
@@ -844,82 +844,9 @@ static void empty_root(rm_buf* root, const column_setting* column) {
   rmi_write_text_settings_width(root, RM_CRDT_NONE, settings_width);
 }
 
-/* Choose the last root that can supply the visible text. A later root with
- * broken list boundaries or no finite origin leaves the earlier text on the
- * page. */
-static bool root_text_publishes(rm_reader body) {
-  rm_crdt_id ignored;
-  if (rm_read_crdt(&body, 1, &ignored) != RM_OK) return false;
-  bool has_origin = false;
-  while (body.offset < body.size) {
-    uint32_t index;
-    uint8_t type;
-    if (rm_read_tag(&body, &index, &type) != RM_OK) break;
-    if (type == RM_TAG_BYTE4) {
-      float raw;
-      if (rm_read_f32(&body, &raw) != RM_OK) break;
-      continue;
-    }
-    if (type != RM_TAG_LENGTH4) break;
-
-    uint32_t length;
-    size_t sub_end;
-    if (rm_read_u32(&body, &length) != RM_OK ||
-        !rm_fits_within(&body, length, body.size, &sub_end)) {
-      if (index == 2) return false;
-      break;
-    }
-    if (index == 2) {
-      rm_reader inner = body;
-      inner.size = sub_end;
-      if (rm_match_tag(&inner, 1, RM_TAG_LENGTH4)) {
-        rm_reader container;
-        if (rm_read_subblock(&inner, &container) != RM_OK) return false;
-        if (rm_match_tag(&container, 1, RM_TAG_LENGTH4)) {
-          rm_reader list;
-          if (rm_read_subblock(&container, &list) != RM_OK) return false;
-        }
-      }
-
-      bool found_styles = false;
-      while (inner.offset < sub_end) {
-        size_t sib_saved = inner.offset;
-        uint32_t sib_tag;
-        uint8_t sib_type;
-        if (rm_read_tag(&inner, &sib_tag, &sib_type) != RM_OK) break;
-        if (sib_tag == 2 && sib_type == RM_TAG_LENGTH4) {
-          inner.offset = sib_saved;
-          found_styles = true;
-          break;
-        }
-        if (rmi_skip_tagged_value(&inner, sib_type, nullptr) != RM_OK) break;
-      }
-
-      if (found_styles && rm_match_tag(&inner, 2, RM_TAG_LENGTH4)) {
-        rm_reader sc;
-        if (rm_read_subblock(&inner, &sc) != RM_OK) return false;
-        if (rm_match_tag(&sc, 1, RM_TAG_LENGTH4)) {
-          rm_reader sl;
-          if (rm_read_subblock(&sc, &sl) != RM_OK) return false;
-        }
-      }
-    } else if (index == 3 && length >= 16) {
-      double x, y;
-      if (rm_read_f64(&body, &x) == RM_OK && rm_read_f64(&body, &y) == RM_OK &&
-          isfinite(x) && isfinite(y))
-        has_origin = true;
-    }
-    body.offset = sub_end;
-  }
-  return has_origin;
-}
-
-/* Replace the effective root and update the page counters. Older text blocks
- * and unrelated scene items go out as they came in.
- *
- * `expected` is the whole text after the edit, used for the counters. A page
- * with no RootText that would publish gets a new one, appended after the
- * last block. */
+/* The caller already rejected incomplete pages, so every root publishes.
+ * Offsets in a merged sequence cannot safely be applied to one physical
+ * root. Refuse before writing any bytes. A page without a root gets one. */
 static rm_status rewrite_file(rm_reader r, size_t start, size_t end,
                               rm_str insertion, rm_crdt_id fresh,
                               const rm_buf* expected, rm_idmap* removed,
@@ -932,9 +859,8 @@ static rm_status rewrite_file(rm_reader r, size_t start, size_t end,
     rm_block_header b;
     RM_TRY(rm_read_block_header(&scan, &b));
     if (b.type == RM_BLOCK_ROOT_TEXT) {
-      rm_reader body = scan;
-      body.size = b.end;
-      if (root_text_publishes(body)) effective_root_start = b.start;
+      if (effective_root_start != SIZE_MAX) return RM_ERR_UNVERIFIED;
+      effective_root_start = b.start;
     }
     scan.offset = b.end;
   }

@@ -113,7 +113,7 @@ typedef struct current_layer_state {
   layer_winner leading;
 } current_layer_state;
 
-/* What the tablet takes from SceneInfo reading fields in its fixed order:
+/* What a fixed-order reader would take from SceneInfo:
  * which fields it reaches, and the winning template and PDF visibility. */
 typedef struct ordered_scene_state {
   rm_crdt_id bg_stamp, doc_stamp;

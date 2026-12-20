@@ -605,7 +605,8 @@ typedef struct rm_page {
    * parsing one. A number makes the difference visible. */
   size_t anchored_strokes;
   /* The blocks we did not understand: unknown types, and known ones whose
-   * body failed to parse. Counted so that a silent loss of content is
+   * body failed to parse. Conflicting RootText blocks add one loss for
+   * the ambiguous sequence. Counted so that a silent loss of content is
    * visible. The three service blocks every page opens with are not counted
    * — nothing in them is drawn, so stepping over them is no loss. */
   size_t skipped_blocks;

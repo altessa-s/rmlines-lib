@@ -1591,9 +1591,9 @@ static bool record_flat_scalar(rmi_text_layout* layout, bool collect_map,
  * One walk and not three, so that what gets drawn, what the handwriting is
  * positioned against and what is set in bold cannot drift apart. */
 static rm_status compose(const text_item* items, size_t count, bool collect_map,
-                         rmi_text_layout* layout) {
+                         rmi_text_layout* layout, bool* conflict) {
   uint32_t* order = nullptr;
-  if (!rm_text_record_order(items, count, &order)) {
+  if (!rm_text_record_order(items, count, &order, conflict)) {
     return RM_ERR_OUT_OF_MEMORY;
   }
 
@@ -1869,10 +1869,115 @@ static void read_settings_width_value(uint32_t index, uint8_t type,
   *out_has_width = true;
 }
 
+typedef struct text_roots {
+  rm_vec rows;
+  size_t count;
+} text_roots;
+
+/* Splitting aligns both ends of every overlap. A part names its original
+ * row, and that row names its physical root. Keep the first payload for
+ * preview, except that a tombstone always suppresses live text. */
+static rm_status merge_root_parts(const text_item* rows,
+                                  const uint64_t* row_ends, rm_vec* parts,
+                                  bool* conflict) {
+  rm_idmap owners = {0};
+  text_item* items = parts->data;
+  size_t kept = 0;
+  rm_status status = RM_ERR_OUT_OF_MEMORY;
+  for (size_t i = 0; i < parts->count; i++) {
+    text_item item = items[i];
+    rm_crdt_id last = item.id;
+    last.counter = rmi_span_last(last.counter, rmi_text_item_span(&item));
+    uint64_t prior;
+    if (rm_idmap_get(&owners, item.id, &prior)) {
+      text_item* first = &items[prior];
+      first->shared = true;
+      /* A later suffix can extend an open right edge. A later row ending
+       * inside an established continuation disputes that continuation. */
+      bool extends = rm_crdt_equal(first->right, RM_CRDT_NONE) &&
+                     last.counter < row_ends[item.source];
+      if (!rm_crdt_equal(first->left, item.left) ||
+          (!extends && !rm_crdt_equal(first->right, item.right)) ||
+          first->deleted != item.deleted ||
+          first->opaque_span != item.opaque_span ||
+          first->has_marker != item.has_marker ||
+          first->marker != item.marker ||
+          first->text.length != item.text.length ||
+          (item.text.length &&
+           memcmp(first->text.bytes, item.text.bytes, item.text.length))) {
+        *conflict = true;
+      }
+      if (item.deleted) first->deleted = item.deleted;
+      continue;
+    }
+    if (!rm_idmap_set(&owners, item.id, kept) ||
+        (!rm_crdt_equal(last, item.id) && !rm_idmap_set(&owners, last, kept)))
+      goto done;
+    items[kept++] = item;
+  }
+  parts->count = kept;
+  for (size_t i = 0; i < kept; i++) {
+    text_item* item = &items[i];
+    const text_item* row = &rows[item->source];
+    if (item->shared || !rm_crdt_equal(item->id, row->id)) continue;
+    uint64_t left = 0, right = 0;
+    bool has_left = !rm_crdt_equal(row->left, RM_CRDT_NONE);
+    bool has_right = !rm_crdt_equal(row->right, RM_CRDT_NONE);
+    bool known_left = has_left && rm_idmap_get(&owners, row->left, &left);
+    bool known_right = has_right && rm_idmap_get(&owners, row->right, &right);
+    /* A two-sided insertion preceding both of its anchors has no
+     * established interval in the earlier root. Keep it for preview. */
+    if (((has_left || has_right) && !known_left && !known_right) ||
+        (known_left && known_right &&
+         rows[items[left].source].source > row->source &&
+         rows[items[right].source].source > row->source))
+      *conflict = true;
+    if (known_left && !has_right) {
+      size_t owner = items[left].source;
+      /* A left-only link into another compact run follows the run's
+       * continuation. Only a right pin can put it inside that run. */
+      if (rows[owner].source != row->source)
+        item->left.counter = row_ends[owner];
+    }
+  }
+  status = RM_OK;
+done:
+  rm_idmap_free(&owners);
+  return status;
+}
+
+static rm_status compose_roots(rmi_scene* ctx, const text_roots* roots) {
+  if (!ctx->has_text) return RM_OK;
+  rm_vec parts;
+  rm_vec_init(&parts, sizeof(text_item));
+  bool repeated = roots->count > 1, conflict = false;
+  uint64_t* row_ends = nullptr;
+  if (repeated && roots->rows.count) {
+    row_ends = calloc(roots->rows.count, sizeof *row_ends);
+    if (!row_ends) return RM_ERR_OUT_OF_MEMORY;
+  }
+  rm_status status = rmi_split_root_runs(roots->rows.data, roots->rows.count,
+                                         row_ends, &parts);
+  if (status == RM_OK && repeated)
+    status = merge_root_parts(roots->rows.data, row_ends, &parts, &conflict);
+  free(row_ends);
+  if (status == RM_OK)
+    status = compose(parts.data, parts.count, ctx->collect_flat_map, &ctx->text,
+                     repeated ? &conflict : nullptr);
+  rm_vec_free(&parts);
+  if (status == RM_ERR_OUT_OF_MEMORY) return status;
+  if (status != RM_OK) {
+    layout_free(&ctx->text);
+    ctx->has_text = false;
+  }
+  if (status != RM_OK || conflict) ctx->other_blocks++;
+  return RM_OK;
+}
+
 /* The root text block: the paragraphs, the styles keyed to them, and the box
  * they are set in. */
 static rm_status parse_root_text(rmi_scene* ctx, rm_reader* reader, size_t end,
-                                 bool* out_found) {
+                                 text_roots* roots, bool* out_found) {
   *out_found = false;
   rm_crdt_id ignored;
   RM_TRY(rm_read_crdt(reader, 1, &ignored));
@@ -2031,25 +2136,40 @@ static rm_status parse_root_text(rmi_scene* ctx, rm_reader* reader, size_t end,
     goto done;
   }
 
-  rm_vec parts;
-  rm_vec_init(&parts, sizeof(text_item));
-  status = rm_split_text_runs_checked(items.data, items.count, &parts);
-  if (status == RM_OK)
-    status = compose(parts.data, parts.count, ctx->collect_flat_map, &layout);
-  rm_vec_free(&parts);
-  if (status != RM_OK) goto done;
-
-  rm_vec_free(&items);
-
-  /* Only a usable root replaces the previous text. A bounded list can lose
-   * rows or styles and still leave the root usable. A broken container
-   * boundary or missing origin leaves the previous root standing. */
-  if (ctx->has_text) layout_free(&ctx->text);
-  ctx->text = layout;
-  ctx->has_text = true;
+  /* Publish only after the complete envelope and origin have passed.
+   * Styles compete by stamp in apply_styles. The last usable box supplies
+   * the geometry for the combined sequence. */
+  if (!ctx->has_text) {
+    ctx->text = layout;
+    layout = (rmi_text_layout){0};
+    ctx->has_text = true;
+  } else {
+    ctx->text.origin_x = layout.origin_x;
+    ctx->text.origin_y = layout.origin_y;
+    ctx->text.has_column_width = layout.has_column_width;
+    ctx->text.column_width = layout.column_width;
+    for (size_t i = 0; i < layout.styles.count; i++) {
+      if (!rm_vec_push(&ctx->text.styles, rm_vec_at(&layout.styles, i))) {
+        status = RM_ERR_OUT_OF_MEMORY;
+        goto done;
+      }
+    }
+  }
+  if (!roots->count) {
+    roots->rows = items;
+    items = (rm_vec){0};
+  } else {
+    for (size_t i = 0; i < items.count; i++) {
+      text_item* row = rm_vec_at(&items, i);
+      row->source = roots->count;
+      if (!rm_vec_push(&roots->rows, row)) {
+        status = RM_ERR_OUT_OF_MEMORY;
+        goto done;
+      }
+    }
+  }
+  roots->count++;
   *out_found = true;
-  return RM_OK;
-
 done:
   rm_vec_free(&items);
   layout_free(&layout);
@@ -2494,7 +2614,8 @@ static rm_status keep_scene_item(rmi_scene* ctx, rmi_scene_item* item,
 /* Walk the top-level envelopes and count unreadable contents one block at a
  * time. A broken envelope leaves no boundary to resume at. An unsupported
  * minimum reader version or an allocation failure also stops the page. */
-static rm_status parse_blocks(rmi_scene* ctx, rm_error* error) {
+static rm_status parse_blocks(rmi_scene* ctx, text_roots* roots,
+                              rm_error* error) {
   rm_reader* reader = &ctx->reader;
 
   while (rm_reader_remaining(reader) >= 8) {
@@ -2651,7 +2772,8 @@ static rm_status parse_blocks(rmi_scene* ctx, rm_error* error) {
        * the root usable. */
       case RM_BLOCK_ROOT_TEXT: {
         bool found = false;
-        rm_status status = parse_root_text(ctx, &inner, block_end, &found);
+        rm_status status =
+            parse_root_text(ctx, &inner, block_end, roots, &found);
         if (status == RM_ERR_OUT_OF_MEMORY) return status;
         if (!found) ctx->other_blocks += 1;
         break;
@@ -2997,7 +3119,10 @@ rm_status rmi_scene_read_blocks_ex(const uint8_t* data, size_t size,
   rm_idmap_init(&ctx->visibility_of_node);
   rm_vec_init(&ctx->visibility_stamps, sizeof(rm_crdt_id));
 
-  rm_status status = parse_blocks(ctx, out_error);
+  text_roots roots = {0};
+  rm_status status = parse_blocks(ctx, &roots, out_error);
+  if (status == RM_OK) status = compose_roots(ctx, &roots);
+  rm_vec_free(&roots.rows);
   if (status == RM_OK) status = split_scene_tombstones(ctx);
   if (status != RM_OK) {
     rmi_scene_destroy(ctx);

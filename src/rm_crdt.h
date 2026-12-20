@@ -17,9 +17,10 @@
  * the characters themselves. The characters get identifiers running on from
  * the item's identifier. */
 typedef struct text_item {
-  /* Original row for verbatim editor copies. */
+  /* Physical root index before splitting, original row index afterwards. */
   size_t source;
   bool fragment;
+  bool shared; /* This fragment also occurs in another RootText. */
   rm_crdt_id id;
   rm_crdt_id left;
   rm_crdt_id right;
@@ -50,10 +51,15 @@ uint64_t rmi_text_item_span(const text_item* item);
 rm_status rm_split_text_runs_with_cuts(const text_item* rows, size_t count,
                                        const rm_crdt_id* cuts, size_t cut_count,
                                        size_t max_parts, rm_vec* parts);
+/* Supply count slots for row_ends to align overlapping roots and cache
+ * the final counter of each original row for cross-root links. */
+rm_status rmi_split_root_runs(const text_item* rows, size_t count,
+                              uint64_t* row_ends, rm_vec* parts);
 rm_status rm_split_text_runs_checked(const text_item* rows, size_t count,
                                      rm_vec* parts);
 bool rm_split_text_runs(const text_item* rows, size_t count, rm_vec* parts);
-bool rm_text_record_order(const text_item* items, size_t count, uint32_t** out);
+bool rm_text_record_order(const text_item* items, size_t count, uint32_t** out,
+                          bool* cycle);
 
 constexpr rm_crdt_id RM_CRDT_ROOT = {.counter = 1, .author = 0};
 

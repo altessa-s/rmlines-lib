@@ -69,8 +69,8 @@ rm_edit_set_node_visible(rm_edit_session* session, rm_item_id node,
  * the operation's anchor stamp. It must be newer than every anchor stamp
  * being replaced. Pure deletion consumes no IDs.
  *
- * On pages with multiple RootText blocks, the edit uses the last block
- * the parser displays (one with a finite text origin).
+ * On pages with multiple RootText blocks, text changes return
+ * RM_ERR_UNVERIFIED. Conflicting roots make the page incomplete at open.
  *
  * Node anchors are tracked across all live-tree nodes (including hidden
  * layers; `0x01`-removed nodes are exempt from pure-deletion

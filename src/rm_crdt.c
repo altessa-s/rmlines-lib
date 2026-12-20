@@ -120,10 +120,27 @@ rm_status rm_split_text_runs_with_cuts(const text_item* rows, size_t count,
  * boundaries it contains. */
 rm_status rm_split_text_runs_checked(const text_item* rows, size_t count,
                                      rm_vec* parts) {
+  return rmi_split_root_runs(rows, count, nullptr, parts);
+}
+
+rm_status rmi_split_root_runs(const text_item* rows, size_t count,
+                              uint64_t* row_ends, rm_vec* parts) {
   rm_vec cuts;
   rm_vec_init(&cuts, sizeof(rm_crdt_id));
   rm_status status = RM_ERR_OUT_OF_MEMORY;
   for (size_t i = 0; i < count; ++i) {
+    /* Align overlaps even when neither row names the other. Keep large
+     * tombstones compact and use the same expansion bound as for links. */
+    if (row_ends) {
+      rm_crdt_id end = rows[i].id;
+      if (!rm_vec_push(&cuts, &end)) goto done;
+      end.counter = rmi_span_last(end.counter, rmi_text_item_span(&rows[i]));
+      row_ends[i] = end.counter;
+      if (end.counter < UINT64_MAX) {
+        ++end.counter;
+        if (!rm_vec_push(&cuts, &end)) goto done;
+      }
+    }
     rm_crdt_id left = rows[i].left, right = rows[i].right;
     if (!rm_crdt_equal(left, RM_CRDT_NONE) && left.counter < UINT64_MAX) {
       ++left.counter;
@@ -203,7 +220,8 @@ static rm_crdt_id neighbour_right(size_t i, void* opaque) {
 /* Emit prerequisites first. Each edge is visited once, and a back edge into
  * the current path is ignored so malformed cycles terminate. */
 static bool order_neighbours(const uint32_t* order, size_t count,
-                             neighbour_ctx* ctx, uint32_t* sorted) {
+                             neighbour_ctx* ctx, uint32_t* sorted,
+                             bool* cycle) {
   typedef struct frame {
     uint32_t index;
     size_t next, end;
@@ -268,6 +286,7 @@ static bool order_neighbours(const uint32_t* order, size_t count,
         --depth;
         continue;
       }
+      if (cycle && state[dep] == 1) *cycle = true;
       if (!state[dep]) path[depth++] = (frame){.index = (uint32_t)dep};
     }
   }
@@ -284,7 +303,7 @@ done:
 /* First walk the left-linked branches to get the reading order of ties. Then
  * impose every explicit neighbour dependency on that sequence. */
 bool rm_text_record_order(const text_item* items, size_t count,
-                          uint32_t** out_order) {
+                          uint32_t** out_order, bool* cycle) {
   *out_order = nullptr;
   if (count == 0) return true;
 
@@ -341,7 +360,7 @@ bool rm_text_record_order(const text_item* items, size_t count,
   }
 
   neighbour_ctx ctx = {.indices = ordered, .text = items};
-  if (!order_neighbours(ordered, count, &ctx, scratch)) goto done;
+  if (!order_neighbours(ordered, count, &ctx, scratch, cycle)) goto done;
   *out_order = scratch;
   scratch = nullptr;
   ok = true;
@@ -494,7 +513,7 @@ uint32_t* rmi_chain_order(const uint32_t* indices, size_t count,
   }
 
   neighbour_ctx ctx = {.indices = result, .scene = items};
-  if (!order_neighbours(result, count, &ctx, scratch)) goto fail;
+  if (!order_neighbours(result, count, &ctx, scratch, nullptr)) goto fail;
   memcpy(result, scratch, count * sizeof *result);
   free(spent);
   free(taken);
