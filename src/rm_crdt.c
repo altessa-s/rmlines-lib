@@ -123,34 +123,48 @@ rm_status rm_split_text_runs_checked(const text_item* rows, size_t count,
   return rmi_split_root_runs(rows, count, nullptr, parts);
 }
 
+/* Splits rows at every identifier boundary they contain, as
+ * rm_split_text_runs_checked does. A non-null row_ends receives the final
+ * counter of each row, indexed like rows. */
 rm_status rmi_split_root_runs(const text_item* rows, size_t count,
                               uint64_t* row_ends, rm_vec* parts) {
   rm_vec cuts;
   rm_vec_init(&cuts, sizeof(rm_crdt_id));
   rm_status status = RM_ERR_OUT_OF_MEMORY;
+
   for (size_t i = 0; i < count; ++i) {
     /* Align overlaps even when neither row names the other. Keep large
      * tombstones compact and use the same expansion bound as for links. */
     if (row_ends) {
       rm_crdt_id end = rows[i].id;
+
       if (!rm_vec_push(&cuts, &end)) goto done;
+
       end.counter = rmi_span_last(end.counter, rmi_text_item_span(&rows[i]));
       row_ends[i] = end.counter;
+
       if (end.counter < UINT64_MAX) {
         ++end.counter;
+
         if (!rm_vec_push(&cuts, &end)) goto done;
       }
     }
+
     rm_crdt_id left = rows[i].left, right = rows[i].right;
+
     if (!rm_crdt_equal(left, RM_CRDT_NONE) && left.counter < UINT64_MAX) {
       ++left.counter;
+
       if (!rm_vec_push(&cuts, &left)) goto done;
     }
+
     if (!rm_crdt_equal(right, RM_CRDT_NONE) && !rm_vec_push(&cuts, &right))
       goto done;
   }
+
   rm_crdt_id* cut = cuts.data;
   size_t unique_cuts = 0;
+
   if (cuts.count > 0) {
     qsort(cut, cuts.count, sizeof *cut, compare_positions);
 
@@ -160,6 +174,7 @@ rm_status rmi_split_root_runs(const text_item* rows, size_t count,
       }
     }
   }
+
   size_t base = unique_cuts <= SIZE_MAX - 16u ? unique_cuts + 16u : SIZE_MAX;
   size_t max_parts =
       count <= (SIZE_MAX - base) / 4u ? count * 4u + base : SIZE_MAX;
@@ -233,9 +248,12 @@ static bool order_neighbours(const uint32_t* order, size_t count,
   frame* path = calloc(count, sizeof *path);
   uint8_t* state = calloc(count, 1);
   bool ok = false;
+
   if (!path || !state) goto done;
+
   for (size_t i = 0; i < count; i++) {
     rm_crdt_id id = neighbours_at(ctx, i).id;
+
     if (rm_crdt_equal(id, RM_CRDT_NONE)) continue;
     if (!rm_idmap_set(&positions, id, i)) goto done;
 
@@ -244,26 +262,35 @@ static bool order_neighbours(const uint32_t* order, size_t count,
                         ? rmi_text_item_span(&ctx->text[order[i]])
                         : ctx->scene[order[i]].deleted;
     uint64_t last = rmi_span_last(id.counter, span);
+
     if (last != id.counter) {
       id.counter = last;
+
       if (!rm_idmap_set(&positions, id, i)) goto done;
     }
   }
+
   neighbour_ctx keys = *ctx;
   keys.run_positions = &positions;
+
   if (!rm_grouping_build(&before, count, neighbour_right, &keys)) goto done;
+
   size_t written = 0, depth = 0;
 
   for (size_t root = 0; root < count; root++) {
     if (state[root]) continue;
+
     path[depth++] = (frame){.index = (uint32_t)root};
+
     while (depth) {
       frame* f = &path[depth - 1];
       neighbours item = neighbours_at(ctx, f->index);
       uint64_t dep;
+
       if (!state[f->index]) {
         state[f->index] = 1;
         size_t g;
+
         if (rm_grouping_number(&before, item.id, &g) &&
             !rm_crdt_equal(item.id, RM_CRDT_NONE)) {
           f->next = before.starts[g];
@@ -273,11 +300,14 @@ static bool order_neighbours(const uint32_t* order, size_t count,
           before.starts[g] = before.ends[g];
         }
       }
+
       if (!f->left_done) {
         f->left_done = true;
+
         if (rm_crdt_equal(item.left, RM_CRDT_NONE) ||
             !rm_idmap_get(&positions, item.left, &dep))
           continue;
+
       } else if (f->next < f->end)
         dep = before.items[f->next++];
       else {
@@ -286,10 +316,12 @@ static bool order_neighbours(const uint32_t* order, size_t count,
         --depth;
         continue;
       }
+
       if (cycle && state[dep] == 1) *cycle = true;
       if (!state[dep]) path[depth++] = (frame){.index = (uint32_t)dep};
     }
   }
+
   ok = true;
 
 done:
@@ -315,6 +347,7 @@ bool rm_text_record_order(const text_item* items, size_t count,
   uint32_t* ordered = nullptr;
 
   text_key_ctx key_ctx = {.items = items};
+
   if (!rm_grouping_build(&by_left, count, text_left_key, &key_ctx)) goto done;
 
   /* Use the left-link traversal as the tie-breaker for unrelated records. */
@@ -322,21 +355,28 @@ bool rm_text_record_order(const text_item* items, size_t count,
   spent = calloc(by_left.group_count, sizeof *spent);
   taken = calloc(count, sizeof *taken);
   ordered = calloc(count, sizeof *ordered);
+
   if (scratch == nullptr || spent == nullptr || taken == nullptr ||
       ordered == nullptr) {
     goto done;
   }
+
   size_t written = 0;
   rm_crdt_id cursor = RM_CRDT_NONE;
   size_t pending = 0;
+
   for (;;) {
     size_t group;
+
     if (rm_grouping_number(&by_left, cursor, &group) && !spent[group]) {
       spent[group] = true;
+
       for (size_t j = by_left.ends[group]; j > by_left.starts[group]; --j)
         scratch[pending++] = by_left.items[j - 1];
     }
+
     if (!pending) break;
+
     uint32_t index = scratch[--pending];
     taken[index] = true;
     ordered[written++] = index;
@@ -360,7 +400,9 @@ bool rm_text_record_order(const text_item* items, size_t count,
   }
 
   neighbour_ctx ctx = {.indices = ordered, .text = items};
+
   if (!order_neighbours(ordered, count, &ctx, scratch, cycle)) goto done;
+
   *out_order = scratch;
   scratch = nullptr;
   ok = true;
@@ -440,6 +482,7 @@ uint32_t* rmi_chain_order(const uint32_t* indices, size_t count,
 #endif
   *out_count = count;
   uint32_t* result = calloc(count == 0 ? 1 : count, sizeof *result);
+
   if (result == nullptr) return nullptr;
 
   /* Unlinked placements follow all sequence items in placement-record order.
@@ -449,8 +492,10 @@ uint32_t* rmi_chain_order(const uint32_t* indices, size_t count,
     --count;
     result[count] = indices[count];
   }
+
   if (count <= 1) {
     if (count == 1) result[0] = indices[0];
+
     return result;
   }
 
@@ -461,12 +506,15 @@ uint32_t* rmi_chain_order(const uint32_t* indices, size_t count,
   uint32_t* scratch = nullptr;
 
   scene_left_ctx key_ctx = {.items = items, .positions = indices};
+
   if (!rm_grouping_build(&by_left, count, scene_left_key, &key_ctx)) goto fail;
+
   spent =
       calloc(by_left.group_count == 0 ? 1 : by_left.group_count, sizeof *spent);
   taken = calloc(count, sizeof *taken);
   stack = calloc(count, sizeof *stack);
   scratch = calloc(count, sizeof *scratch);
+
   if (spent == nullptr || taken == nullptr || stack == nullptr ||
       scratch == nullptr)
     goto fail;
@@ -480,13 +528,16 @@ uint32_t* rmi_chain_order(const uint32_t* indices, size_t count,
   size_t stack_count = 0;
   size_t written = 0;
   rm_crdt_id cursor = RM_CRDT_NONE;
+
   for (;;) {
     size_t group;
+
     if (rm_grouping_number(&by_left, cursor, &group) && !spent[group]) {
       spent[group] = true;
       uint32_t start = by_left.starts[group];
       size_t size = by_left.ends[group] - start;
       uint32_t* run = stack + stack_count;
+
       for (size_t i = 0; i < size; i += 1) {
         uint32_t position = by_left.items[start + i];
         taken[position] = true;
@@ -498,7 +549,9 @@ uint32_t* rmi_chain_order(const uint32_t* indices, size_t count,
       sort_by_chain_rule(run, size, items, scratch);
       stack_count += size;
     }
+
     if (stack_count == 0) break;
+
     uint32_t index = stack[--stack_count];
     result[written++] = index;
     cursor = rm_crdt_make(
@@ -513,7 +566,9 @@ uint32_t* rmi_chain_order(const uint32_t* indices, size_t count,
   }
 
   neighbour_ctx ctx = {.indices = result, .scene = items};
+
   if (!order_neighbours(result, count, &ctx, scratch, nullptr)) goto fail;
+
   memcpy(result, scratch, count * sizeof *result);
   free(spent);
   free(taken);

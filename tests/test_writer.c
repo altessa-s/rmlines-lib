@@ -1107,6 +1107,7 @@ static void a4_writer_columns_authors_limits_and_palette_contracts(void) {
   /* 1) Column width +0.0f / -0.0f vs invalid width and setting (R7-2, R82,
    * R105, R109, R114, R122, R130, R132). */
   const float zero_widths[2] = {0.0f, -0.0f};
+
   for (size_t z = 0; z < 2; ++z) {
     rm_page_draft d = {.author = {1},
                        .sheet = {1404, 1872, 1404, 1872},
@@ -1133,6 +1134,7 @@ static void a4_writer_columns_authors_limits_and_palette_contracts(void) {
   }
 
   const float bad_widths[3] = {-1.0f, NAN, -INFINITY};
+
   for (size_t i = 0; i < 3; ++i) {
     rm_page_draft d = {.author = {1},
                        .sheet = {1404, 1872, 1404, 1872},
@@ -1146,6 +1148,7 @@ static void a4_writer_columns_authors_limits_and_palette_contracts(void) {
   }
 
   const uint8_t bad_settings[2] = {3, 128};
+
   for (size_t i = 0; i < 2; ++i) {
     rm_page_draft d = {.author = {1},
                        .sheet = {1404, 1872, 1404, 1872},
@@ -1170,6 +1173,7 @@ static void a4_writer_columns_authors_limits_and_palette_contracts(void) {
       {2, 1404, 1872, 1152.0, -576.0}, {4, 1600, 2000, 1152.0, -576.0},
       {4, 1600, 0, 936.0, -468.0},
   };
+
   for (size_t i = 0; i < sizeof setting_cases / sizeof *setting_cases; ++i) {
     rm_draft_paragraph para = {.text = "X"};
     rm_page_draft d = {
@@ -1230,12 +1234,14 @@ static void a4_writer_columns_authors_limits_and_palette_contracts(void) {
              "write Auto with explicit width");
     rm_reader body;
     bool checked_rt = false;
+
     if (find_block_payload(bytes, size, RM_BLOCK_ROOT_TEXT, &body)) {
       rm_crdt_id rid;
       rm_reader items, pos, settings, sw;
       double ox = 0.0, oy = 0.0;
       float t4 = 0.0f, t5 = 0.0f;
       rm_crdt_id stamp;
+
       if (rm_read_crdt(&body, 1, &rid) == RM_OK &&
           rm_expect_tag(&body, 2, RM_TAG_LENGTH4) == RM_OK &&
           rm_read_subblock(&body, &items) == RM_OK &&
@@ -1254,6 +1260,7 @@ static void a4_writer_columns_authors_limits_and_palette_contracts(void) {
         checked_rt = (t4 == 1152.0f && t5 == 740.0f && ox == -370.0);
       }
     }
+
     RM_CHECK(checked_rt,
              "Auto explicit width writes tag4=1152 tag5=740 origin=-370");
     rm_bytes_free(bytes);
@@ -1267,7 +1274,9 @@ static void a4_writer_columns_authors_limits_and_palette_contracts(void) {
     rm_draft_stroke base_s =
         rm_draft_stroke_make(RM_TOOL_FINELINER_2, RM_COLOR_BLACK, &pt, 1);
     rm_draft_stroke* many = calloc(COUNT, sizeof *many);
+
     for (size_t i = 0; i < COUNT; ++i) many[i] = base_s;
+
     rm_page_draft d = {.author = {1},
                        .sheet = {1404, 1872, 1404, 1872},
                        .column = {936, 1},
@@ -1306,7 +1315,9 @@ static void a4_writer_columns_authors_limits_and_palette_contracts(void) {
 
     constexpr size_t EMPTIES = 55000;
     rm_draft_paragraph* empties = calloc(EMPTIES, sizeof *empties);
+
     for (size_t i = 0; i < EMPTIES; ++i) empties[i].text = "";
+
     rm_page_draft demp = {.author = {1},
                           .sheet = {1404, 1872, 1404, 1872},
                           .column = {936, 1},
@@ -1323,11 +1334,13 @@ static void a4_writer_columns_authors_limits_and_palette_contracts(void) {
   {
     constexpr size_t MLIM = 12500;
     rm_draft_mark* marks = calloc(MLIM + 1u, sizeof *marks);
+
     for (size_t i = 0; i <= MLIM; ++i) {
       marks[i] = (rm_draft_mark){
           .anchor = {.kind = RM_ANCHOR_BEFORE_TEXT},
           .stroke = {.tool = RM_TOOL_FINELINER_2, .point_count = 1}};
     }
+
     rm_page_draft d = {.author = {1},
                        .sheet = {1404, 1872, 1404, 1872},
                        .column = {936, 1},
@@ -1385,14 +1398,17 @@ static void a4_writer_columns_authors_limits_and_palette_contracts(void) {
              "author {0..0,1} derived marks_author succeeds");
     rm_reader abody;
     bool distinct_author = false;
+
     if (find_block_payload(bytes, size, RM_BLOCK_AUTHOR_IDS, &abody)) {
       size_t n = 0;
+
       if (rm_read_count(&abody, &n) == RM_OK && n == 2) {
         for (size_t e = 0; e < 2; ++e) {
           rm_reader entry;
           uint64_t uuid_len = 0;
           uint16_t aid = 0;
           const uint8_t* raw_uuid = nullptr;
+
           if (rm_expect_tag(&abody, 0, RM_TAG_LENGTH4) == RM_OK &&
               rm_read_subblock(&abody, &entry) == RM_OK &&
               rm_read_varuint(&entry, &uuid_len) == RM_OK && uuid_len == 16 &&
@@ -1405,6 +1421,7 @@ static void a4_writer_columns_authors_limits_and_palette_contracts(void) {
         }
       }
     }
+
     RM_CHECK(distinct_author, "derived marks_author for {0..0,1} is non-nil");
     rm_bytes_free(bytes);
 
@@ -1438,6 +1455,7 @@ static void a4_writer_columns_authors_limits_and_palette_contracts(void) {
                         .column = {936, 1},
                         .paragraphs = &tp,
                         .paragraph_count = 1};
+
     for (size_t images = 0; images <= 1; ++images) {
       td.images = &im;
       td.image_count = images;
@@ -1447,16 +1465,21 @@ static void a4_writer_columns_authors_limits_and_palette_contracts(void) {
       uint32_t seen_tags[16] = {0};
       size_t ntags = 0;
       bool tag6_zero = false;
+
       if (find_block_payload(bytes, size, RM_BLOCK_SCENE_INFO, &sinfo)) {
         while (rm_reader_remaining(&sinfo) > 0 && ntags < 16) {
           uint32_t tag = 0;
           uint8_t typ = 0;
+
           if (rm_read_tag(&sinfo, &tag, &typ) != RM_OK) break;
+
           seen_tags[ntags++] = tag;
+
           if (tag == 6 && typ == RM_TAG_LENGTH4) {
             rm_reader ext, rbytes;
             rm_crdt_id ext_id;
             const uint8_t* ptr = nullptr;
+
             if (rm_read_subblock(&sinfo, &ext) == RM_OK &&
                 rm_read_crdt(&ext, 1, &ext_id) == RM_OK &&
                 rm_expect_tag(&ext, 2, RM_TAG_LENGTH4) == RM_OK &&
@@ -1466,13 +1489,16 @@ static void a4_writer_columns_authors_limits_and_palette_contracts(void) {
               uint8_t z32[32] = {0};
               tag6_zero = memcmp(ptr, z32, 32) == 0;
             }
+
           } else {
             if (rmi_skip_tagged_value(&sinfo, typ, nullptr) != RM_OK) break;
           }
         }
       }
+
       const uint32_t expected_tags[8] = {1, 2, 3, 5, 6, 7, 8, 9};
       const uint32_t text_tags[] = {1, 2, 3, 5, 7, 8, 9};
+
       if (images == 0) {
         RM_CHECK(
             ntags == 7 && memcmp(seen_tags, text_tags, sizeof text_tags) == 0,
@@ -1484,6 +1510,7 @@ static void a4_writer_columns_authors_limits_and_palette_contracts(void) {
                 tag6_zero,
             "image SceneInfo tags in exact order 1,2,3,5,6,7,8,9");
       }
+
       rm_bytes_free(bytes);
     }
 
@@ -1498,45 +1525,57 @@ static void a4_writer_columns_authors_limits_and_palette_contracts(void) {
              "write color-9 + image draft");
     rm_reader lbody, ibody;
     bool stroke_no_tag7 = false, image_no_tag5 = false;
+
     if (find_block_payload(bytes, size, RM_BLOCK_SCENE_LINE_ITEM, &lbody)) {
       rm_item_preamble pre;
       rm_reader val;
+
       if (rm_parse_item_preamble(&lbody, &pre) == RM_OK &&
           rm_expect_tag(&lbody, 6, RM_TAG_LENGTH4) == RM_OK &&
           rm_read_subblock(&lbody, &val) == RM_OK) {
         bool saw_tag7 = false;
         uint8_t kind = 0;
         (void)rm_read_u8(&val, &kind);
+
         while (rm_reader_remaining(&val) > 0) {
           uint32_t t = 0;
           uint8_t tp2 = 0;
+
           if (rm_read_tag(&val, &t, &tp2) != RM_OK) break;
           if (t == 7) saw_tag7 = true;
           if (rmi_skip_tagged_value(&val, tp2, nullptr) != RM_OK) break;
         }
+
         stroke_no_tag7 = !saw_tag7;
       }
     }
+
     if (find_block_payload(bytes, size, RM_BLOCK_IMAGE_ITEM, &ibody)) {
       rm_item_preamble pre;
+
       if (rm_parse_item_preamble(&ibody, &pre) == RM_OK &&
           rm_expect_tag(&ibody, 6, RM_TAG_LENGTH4) == RM_OK) {
         rm_reader val;
+
         if (rm_read_subblock(&ibody, &val) == RM_OK) {
           bool saw_tag5 = false;
           uint8_t kind = 0;
           (void)rm_read_u8(&val, &kind);
+
           while (rm_reader_remaining(&val) > 0) {
             uint32_t t = 0;
             uint8_t tp2 = 0;
+
             if (rm_read_tag(&val, &t, &tp2) != RM_OK) break;
             if (t == 5) saw_tag5 = true;
             if (rmi_skip_tagged_value(&val, tp2, nullptr) != RM_OK) break;
           }
+
           image_no_tag5 = !saw_tag5;
         }
       }
     }
+
     RM_CHECK(stroke_no_tag7 && image_no_tag5,
              "fresh color-9 stroke omits tag 7 and fresh image omits tag 5");
     rm_bytes_free(bytes);
@@ -1612,6 +1651,7 @@ static void a4_writer_columns_authors_limits_and_palette_contracts(void) {
         {RM_TOOL_FINELINER_2, RM_COLOR_BLACK, false, 1.0, RM_OK},
         {RM_TOOL_FINELINER_2, RM_COLOR_BLACK, false, 3.0, RM_OK},
     };
+
     for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
       rm_draft_stroke st = {.tool = cases[i].tool,
                             .color = cases[i].color,
@@ -1620,12 +1660,14 @@ static void a4_writer_columns_authors_limits_and_palette_contracts(void) {
                             .thickness = cases[i].thickness,
                             .points = &pt,
                             .point_count = 1};
+
       for (int anchored = 0; anchored < 2; ++anchored) {
         rm_draft_mark mk = {.anchor = {.kind = RM_ANCHOR_BEFORE_TEXT},
                             .stroke = st};
         rm_page_draft d = {.author = {1},
                            .sheet = {1404, 1872, 1404, 1872},
                            .column = {936, 1}};
+
         if (anchored) {
           d.marks = &mk;
           d.mark_count = 1;
@@ -1633,6 +1675,7 @@ static void a4_writer_columns_authors_limits_and_palette_contracts(void) {
           d.strokes = &st;
           d.stroke_count = 1;
         }
+
         uint8_t* bytes = nullptr;
         size_t sz = 0;
         RM_CHECK(rm_write_page(&d, &bytes, &sz, nullptr) == cases[i].expect,
@@ -1648,6 +1691,7 @@ static void a4_writer_columns_authors_limits_and_palette_contracts(void) {
     const struct {
       double cw, ch;
     } negs[2] = {{-1.0, 1872.0}, {1404.0, -1.0}};
+
     for (int i = 0; i < 2; ++i) {
       rm_page_draft d = {.author = {1},
                          .sheet = {1404, 1872, negs[i].cw, negs[i].ch},
@@ -1665,6 +1709,7 @@ static void a4_writer_columns_authors_limits_and_palette_contracts(void) {
     const struct {
       double cw, ch;
     } zeros[3] = {{0.0, 1872.0}, {1404.0, 0.0}, {0.0, 0.0}};
+
     for (int i = 0; i < 3; ++i) {
       rm_page_draft d = {.author = {1},
                          .sheet = {1404, 1872, zeros[i].cw, zeros[i].ch},
@@ -1800,15 +1845,19 @@ static void a4_writer_columns_authors_limits_and_palette_contracts(void) {
     size_t scene_info_len = 0, max_other_len = 0;
     rm_reader sr = {.data = bytes, .size = sz, .offset = RM_HEADER_LENGTH};
     rm_block_header sb;
+
     while (rm_reader_remaining(&sr) >= 8 &&
            rm_read_block_header(&sr, &sb) == RM_OK) {
       size_t body_len = sb.end - sb.body;
+
       if (sb.type == RM_BLOCK_SCENE_INFO)
         scene_info_len = body_len;
       else if (body_len > max_other_len)
         max_other_len = body_len;
+
       sr.offset = sb.end;
     }
+
     rm_bytes_free(bytes);
     RM_CHECK(scene_info_len > max_other_len,
              "SceneInfo body (%zu) strictly exceeds all other empty blocks "
@@ -1826,7 +1875,9 @@ static void a4_writer_columns_authors_limits_and_palette_contracts(void) {
 
     /* Direct wire_fits + >50-point color-9 NAN precedence at L and L - 1. */
     rm_draft_point pts[60];
+
     for (size_t i = 0; i < 60; ++i) pts[i] = rm_draft_point_make((float)i, 0);
+
     rm_draft_stroke hl9 = {.tool = RM_TOOL_HIGHLIGHTER_2,
                            .color = RM_COLOR_HIGHLIGHT,
                            .has_argb = true,

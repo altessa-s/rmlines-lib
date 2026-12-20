@@ -137,20 +137,25 @@ bool rmi_pen_color_valid(rm_pen_color color) {
  * and 3.0 stay valid for pages made by older firmware and other writers. */
 static const double kDeviceBase[] = {1.2289994955062866, 1.4180762767791748,
                                      1.9663550853729248};
+/* Size setting 2 on each device, in the order of kDeviceBase. */
 static const double kDeviceDouble[] = {2.4579989910125732, 2.8361525535583496,
                                        3.9327101707458496};
+/* Size setting 3 on each device, in the order of kDeviceBase. */
 static const double kDeviceTriple[] = {3.6869983673095703, 4.2542290687561035,
                                        5.8990654945373535};
 
+/* Whether value is one of the first count entries of list. */
 static bool in_list(const double* list, size_t count, double value) {
   for (size_t i = 0; i < count; ++i)
     if (value == list[i]) return true;
+
   return false;
 }
 
 bool rmi_pen_thickness_valid(rm_pen_tool tool, double thickness) {
   if (thickness == 1.0 || in_list(kDeviceBase, 3, thickness)) return true;
   if (rm_pen_tool_is_highlighter(tool)) return false;
+
   return thickness == 2.0 || thickness == 3.0 ||
          in_list(kDeviceDouble, 3, thickness) ||
          in_list(kDeviceTriple, 3, thickness);
@@ -161,12 +166,15 @@ bool rmi_pen_thickness_valid(rm_pen_tool tool, double thickness) {
 bool rmi_stroke_color_valid(rm_pen_tool tool, rm_pen_color color,
                             bool has_argb) {
   if (!rmi_pen_tool_valid(tool) || !rmi_pen_color_valid(color)) return false;
+
   if (tool == RM_TOOL_SHADER) {
     return color == RM_COLOR_HIGHLIGHT && has_argb;
   }
+
   if (rm_pen_tool_is_highlighter(tool)) {
     if (color == RM_COLOR_HIGHLIGHT) return has_argb;
     if (has_argb) return false;
+
     switch (color) {
       case RM_COLOR_YELLOW:
       case RM_COLOR_GREEN:
@@ -180,9 +188,11 @@ bool rmi_stroke_color_valid(rm_pen_tool tool, rm_pen_color color,
         return false;
     }
   }
+
   if (rm_pen_tool_is_eraser(tool)) {
     return !has_argb && color != RM_COLOR_HIGHLIGHT;
   }
+
   /* A custom colour on a pen: the tablet keeps and shows the ARGB on the
    * fineliner, ballpoint and marker when the palette index is 9, and drops it
    * on any other index (Paper Pro, 3.30.0.120, device capture 2026-12-20).
@@ -192,6 +202,7 @@ bool rmi_stroke_color_valid(rm_pen_tool tool, rm_pen_color color,
        tool == RM_TOOL_MARKER_2)) {
     return has_argb;
   }
+
   if (has_argb) return false;
 
   switch (color) {

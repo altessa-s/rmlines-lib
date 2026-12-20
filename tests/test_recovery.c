@@ -1779,9 +1779,12 @@ static void apply_styles_newline_only_keys_and_no_leaks(void) {
     rm_status st = rm_parse_page(file.bytes, file.count, &fail_page, nullptr);
     bool failed = rm_test_arena_did_fail();
     rm_test_arena_fail_after(SIZE_MAX);
+
     if (failed) RM_CHECK(st == RM_ERR_OUT_OF_MEMORY, "OOM clean");
+
     rm_page_free(fail_page);
   }
+
   rm_buf bad = {0};
   rm_buf_append(&bad, RM_HEADER, RM_HEADER_LENGTH);
   append_root_text_styled_block(&bad, 300, true, TRUNCATED_ROW);

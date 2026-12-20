@@ -58,6 +58,8 @@ rm_status rmi_split_root_runs(const text_item* rows, size_t count,
 rm_status rm_split_text_runs_checked(const text_item* rows, size_t count,
                                      rm_vec* parts);
 bool rm_split_text_runs(const text_item* rows, size_t count, rm_vec* parts);
+/* Fills *out with the indices of items in reading order. Sets *cycle, when
+ * given, if the neighbour links loop. Returns false on allocation failure. */
 bool rm_text_record_order(const text_item* items, size_t count, uint32_t** out,
                           bool* cycle);
 

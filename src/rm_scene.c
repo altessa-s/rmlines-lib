@@ -1593,11 +1593,13 @@ static bool record_flat_scalar(rmi_text_layout* layout, bool collect_map,
 static rm_status compose(const text_item* items, size_t count, bool collect_map,
                          rmi_text_layout* layout, bool* conflict) {
   uint32_t* order = nullptr;
+
   if (!rm_text_record_order(items, count, &order, conflict)) {
     return RM_ERR_OUT_OF_MEMORY;
   }
 
   rm_status status = RM_OK;
+
   if (!layout_push_line(layout)) {
     status = RM_ERR_OUT_OF_MEMORY;
     goto done;
@@ -1613,7 +1615,9 @@ static rm_status compose(const text_item* items, size_t count, bool collect_map,
 
   for (size_t step = 0; step < count; step += 1) {
     const text_item* item = &items[order[step]];
+
     if (item->deleted != 0) continue;
+
     if (item->has_marker) {
       switch (item->marker) {
         case 1:
@@ -1651,6 +1655,7 @@ static rm_status compose(const text_item* items, size_t count, bool collect_map,
           rmi_line_build* line = rm_vec_at(&layout->lines, paragraph);
           rm_buf_append(&line->text, OBJECT_REPLACEMENT,
                         sizeof OBJECT_REPLACEMENT - 1u);
+
           if (line->text.error != RM_BUF_OK ||
               !rm_vec_push(&line->faces, &face) ||
               !record_flat_scalar(layout, collect_map, item->id, true)) {
@@ -1659,32 +1664,38 @@ static rm_status compose(const text_item* items, size_t count, bool collect_map,
           }
 
           scalars += 1;
+
           if (!record_place(layout, item->id,
                             anchor_pack(paragraph, scalars))) {
             status = RM_ERR_OUT_OF_MEMORY;
             goto done;
           }
+
           break;
         }
         default:
           RM_LOG_DEBUGF("render: unknown text mark %lu",
                         (unsigned long)item->marker);
       }
+
       continue;
     }
 
     if (item->text.length == 0) {
       if (!rm_crdt_equal(item->id, RM_CRDT_NONE)) {
         size_t paragraph = layout->lines.count - 1u;
+
         if (paragraph >= (size_t)INT32_MAX || scalars > (size_t)INT32_MAX) {
           status = RM_ERR_MALFORMED_PAGE;
           goto done;
         }
+
         if (!record_place(layout, item->id, anchor_pack(paragraph, scalars))) {
           status = RM_ERR_OUT_OF_MEMORY;
           goto done;
         }
       }
+
       continue;
     }
 
@@ -1694,6 +1705,7 @@ static rm_status compose(const text_item* items, size_t count, bool collect_map,
      * after the first such mark. */
     uint64_t offset = 0;
     size_t at = 0;
+
     while (at < item->text.length) {
       uint32_t scalar;
       size_t next =
@@ -1711,6 +1723,7 @@ static rm_status compose(const text_item* items, size_t count, bool collect_map,
       offset += 1;
 
       size_t paragraph = layout->lines.count - 1u;
+
       if (paragraph >= (size_t)INT32_MAX || scalars >= (size_t)INT32_MAX - 1u) {
         status = RM_ERR_MALFORMED_PAGE;
         goto done;
@@ -1727,6 +1740,7 @@ static rm_status compose(const text_item* items, size_t count, bool collect_map,
           status = RM_ERR_OUT_OF_MEMORY;
           goto done;
         }
+
         if (has_id && !rm_crdt_equal(id, RM_CRDT_NONE) &&
             !rm_idmap_set(&layout->style_line_of_key, id, paragraph + 1u)) {
           status = RM_ERR_OUT_OF_MEMORY;
@@ -1737,18 +1751,22 @@ static rm_status compose(const text_item* items, size_t count, bool collect_map,
           status = RM_ERR_OUT_OF_MEMORY;
           goto done;
         }
+
         if (layout->lines.count >= (size_t)INT32_MAX) {
           status = RM_ERR_MALFORMED_PAGE;
           goto done;
         }
+
         if (!layout_push_line(layout)) {
           status = RM_ERR_OUT_OF_MEMORY;
           goto done;
         }
+
         scalars = 0;
       } else {
         rmi_line_build* line = rm_vec_at(&layout->lines, paragraph);
         rm_buf_append(&line->text, item->text.bytes + at, next - at);
+
         if (line->text.error != RM_BUF_OK ||
             !rm_vec_push(&line->faces, &face) ||
             !record_flat_scalar(layout, collect_map, id, false)) {
@@ -1759,12 +1777,14 @@ static rm_status compose(const text_item* items, size_t count, bool collect_map,
         /* The character's own number, counted from one: the renderer stands
          * the pen before the character an anchor names. */
         scalars += 1;
+
         if (has_id &&
             !record_place(layout, id, anchor_pack(paragraph, scalars))) {
           status = RM_ERR_OUT_OF_MEMORY;
           goto done;
         }
       }
+
       at = next;
     }
   }
@@ -1869,6 +1889,7 @@ static void read_settings_width_value(uint32_t index, uint8_t type,
   *out_has_width = true;
 }
 
+/* The text rows read from every RootText block of a page, in file order. */
 typedef struct text_roots {
   rm_vec rows;
   size_t count;
@@ -1884,11 +1905,13 @@ static rm_status merge_root_parts(const text_item* rows,
   text_item* items = parts->data;
   size_t kept = 0;
   rm_status status = RM_ERR_OUT_OF_MEMORY;
+
   for (size_t i = 0; i < parts->count; i++) {
     text_item item = items[i];
     rm_crdt_id last = item.id;
     last.counter = rmi_span_last(last.counter, rmi_text_item_span(&item));
     uint64_t prior;
+
     if (rm_idmap_get(&owners, item.id, &prior)) {
       text_item* first = &items[prior];
       first->shared = true;
@@ -1896,6 +1919,7 @@ static rm_status merge_root_parts(const text_item* rows,
        * inside an established continuation disputes that continuation. */
       bool extends = rm_crdt_equal(first->right, RM_CRDT_NONE) &&
                      last.counter < row_ends[item.source];
+
       if (!rm_crdt_equal(first->left, item.left) ||
           (!extends && !rm_crdt_equal(first->right, item.right)) ||
           first->deleted != item.deleted ||
@@ -1907,24 +1931,33 @@ static rm_status merge_root_parts(const text_item* rows,
            memcmp(first->text.bytes, item.text.bytes, item.text.length))) {
         *conflict = true;
       }
+
       if (item.deleted) first->deleted = item.deleted;
+
       continue;
     }
+
     if (!rm_idmap_set(&owners, item.id, kept) ||
         (!rm_crdt_equal(last, item.id) && !rm_idmap_set(&owners, last, kept)))
       goto done;
+
     items[kept++] = item;
   }
+
   parts->count = kept;
+
   for (size_t i = 0; i < kept; i++) {
     text_item* item = &items[i];
     const text_item* row = &rows[item->source];
+
     if (item->shared || !rm_crdt_equal(item->id, row->id)) continue;
+
     uint64_t left = 0, right = 0;
     bool has_left = !rm_crdt_equal(row->left, RM_CRDT_NONE);
     bool has_right = !rm_crdt_equal(row->right, RM_CRDT_NONE);
     bool known_left = has_left && rm_idmap_get(&owners, row->left, &left);
     bool known_right = has_right && rm_idmap_get(&owners, row->right, &right);
+
     /* A two-sided insertion preceding both of its anchors has no
      * established interval in the earlier root. Keep it for preview. */
     if (((has_left || has_right) && !known_left && !known_right) ||
@@ -1932,14 +1965,17 @@ static rm_status merge_root_parts(const text_item* rows,
          rows[items[left].source].source > row->source &&
          rows[items[right].source].source > row->source))
       *conflict = true;
+
     if (known_left && !has_right) {
       size_t owner = items[left].source;
+
       /* A left-only link into another compact run follows the run's
        * continuation. Only a right pin can put it inside that run. */
       if (rows[owner].source != row->source)
         item->left.counter = row_ends[owner];
     }
   }
+
   status = RM_OK;
 done:
   rm_idmap_free(&owners);
@@ -1961,13 +1997,18 @@ typedef struct chain_head {
 static int compare_chain_heads(const void* a, const void* b) {
   const chain_head* x = a;
   const chain_head* y = b;
+
   if (!x->uuid != !y->uuid) return x->uuid ? 1 : -1;
+
   if (x->uuid) {
     int c = memcmp(x->uuid, y->uuid, 16);
+
     if (c) return c;
   }
+
   if (x->counter != y->counter) return x->counter < y->counter ? -1 : 1;
   if (x->row != y->row) return x->row < y->row ? -1 : 1;
+
   return 0;
 }
 
@@ -1985,8 +2026,10 @@ typedef struct root_range {
 static int compare_root_ranges(const void* a, const void* b) {
   const root_range* x = a;
   const root_range* y = b;
+
   if (x->author != y->author) return x->author < y->author ? -1 : 1;
   if (x->first != y->first) return x->first < y->first ? -1 : 1;
+
   return 0;
 }
 
@@ -1995,16 +2038,20 @@ static int compare_root_ranges(const void* a, const void* b) {
 static size_t root_holding(const root_range* ranges, size_t count,
                            rm_crdt_id id) {
   size_t lo = 0, hi = count;
+
   while (lo < hi) {
     size_t mid = lo + (hi - lo) / 2;
     const root_range* r = &ranges[mid];
+
     if (r->author < id.author ||
         (r->author == id.author && r->first <= id.counter))
       lo = mid + 1;
     else
       hi = mid;
   }
+
   if (lo == 0) return SIZE_MAX;
+
   const root_range* r = &ranges[lo - 1];
   return r->author == id.author && id.counter <= r->last ? r->root : SIZE_MAX;
 }
@@ -2017,10 +2064,12 @@ static bool roots_are_disjoint(const text_item* rows, size_t count,
                                bool* out_ok) {
   *out_ok = true;
   root_range* ranges = calloc(count ? count : 1, sizeof *ranges);
+
   if (!ranges) {
     *out_ok = false;
     return false;
   }
+
   for (size_t i = 0; i < count; i++) {
     ranges[i] = (root_range){
         .author = rows[i].id.author,
@@ -2028,21 +2077,29 @@ static bool roots_are_disjoint(const text_item* rows, size_t count,
         .last = rmi_span_last(rows[i].id.counter, rmi_text_item_span(&rows[i])),
         .root = rows[i].source};
   }
+
   qsort(ranges, count, sizeof *ranges, compare_root_ranges);
   bool disjoint = true;
+
   for (size_t i = 1; i < count && disjoint; i++) {
     const root_range* a = &ranges[i - 1];
     const root_range* b = &ranges[i];
+
     if (a->author == b->author && b->first <= a->last) disjoint = false;
   }
+
   for (size_t i = 0; i < count && disjoint; i++) {
     const rm_crdt_id links[2] = {rows[i].left, rows[i].right};
+
     for (size_t k = 0; k < 2 && disjoint; k++) {
       if (rm_crdt_equal(links[k], RM_CRDT_NONE)) continue;
+
       size_t owner = root_holding(ranges, count, links[k]);
+
       if (owner != rows[i].source) disjoint = false;
     }
   }
+
   free(ranges);
   return disjoint;
 }
@@ -2060,11 +2117,14 @@ static text_item* rows_for_independent_roots(const rmi_scene* ctx,
                                              size_t* out_count, bool* out_ok) {
   const text_item* rows = roots->rows.data;
   size_t count = roots->rows.count;
+
   if (!roots_are_disjoint(rows, count, out_ok)) return nullptr;
+
   bool* dropped = calloc(count ? count : 1, sizeof *dropped);
   root_range* ranges = calloc(count ? count : 1, sizeof *ranges);
   chain_head* heads = calloc(count ? count : 1, sizeof *heads);
   text_item* out = calloc(count ? count : 1, sizeof *out);
+
   if (!dropped || !ranges || !heads || !out) {
     free(dropped);
     free(ranges);
@@ -2073,6 +2133,7 @@ static text_item* rows_for_independent_roots(const rmi_scene* ctx,
     *out_ok = false;
     return nullptr;
   }
+
   /* Ranges keyed by row here, not by root, to find a neighbour's row. */
   for (size_t i = 0; i < count; i++) {
     ranges[i] = (root_range){
@@ -2083,6 +2144,7 @@ static text_item* rows_for_independent_roots(const rmi_scene* ctx,
     dropped[i] = !rm_crdt_equal(rows[i].left, RM_CRDT_NONE) &&
                  rows[i].id.counter < rows[i].left.counter;
   }
+
   qsort(ranges, count, sizeof *ranges, compare_root_ranges);
 
   /* Only what the captures show: two or more roots with records, no right
@@ -2091,13 +2153,16 @@ static text_item* rows_for_independent_roots(const rmi_scene* ctx,
    * order. */
   size_t populated = 0;
   bool covered = true;
+
   for (size_t i = 0; i < count && covered; i++) {
     if (i == 0 || rows[i].source != rows[i - 1].source) populated++;
     if (!rm_crdt_equal(rows[i].right, RM_CRDT_NONE) ||
         rmi_text_item_span(&rows[i]) == 0)
       covered = false;
+
     if (covered && dropped[i]) {
       size_t owner = root_holding(ranges, count, rows[i].left);
+
       /* The neighbour must start its chain: then no cycle runs through
        * the drop, and the composition still sees any other one. */
       if (owner == SIZE_MAX || dropped[owner] ||
@@ -2106,6 +2171,7 @@ static text_item* rows_for_independent_roots(const rmi_scene* ctx,
         covered = false;
     }
   }
+
   if (!covered || populated < 2) {
     free(dropped);
     free(ranges);
@@ -2113,33 +2179,48 @@ static text_item* rows_for_independent_roots(const rmi_scene* ctx,
     free(out);
     return nullptr;
   }
+
   size_t head_count = 0, written = 0;
+
   for (size_t i = 0; i < count; i++) {
     if (dropped[i]) continue;
+
     bool head = rm_crdt_equal(rows[i].left, RM_CRDT_NONE);
+
     if (!head) {
       size_t owner = root_holding(ranges, count, rows[i].left);
       head = owner == SIZE_MAX || dropped[owner];
     }
+
     if (!head) continue;
+
     const rmi_author_id* known = ctx->author_ids.data;
     const uint8_t* uuid = nullptr;
+
     for (size_t k = 0; k < ctx->author_ids.count && !uuid; k++)
       if (known[k].author == rows[i].id.author) uuid = known[k].uuid;
+
     heads[head_count++] =
         (chain_head){.uuid = uuid, .counter = rows[i].id.counter, .row = i};
   }
+
   qsort(heads, head_count, sizeof *heads, compare_chain_heads);
+
   for (size_t h = 0; h < head_count; h++) {
     out[written] = rows[heads[h].row];
     out[written++].left = RM_CRDT_NONE;
   }
+
   for (size_t i = 0; i < count; i++) {
     if (dropped[i] || rm_crdt_equal(rows[i].left, RM_CRDT_NONE)) continue;
+
     size_t owner = root_holding(ranges, count, rows[i].left);
+
     if (owner == SIZE_MAX || dropped[owner]) continue; /* a head, above */
+
     out[written++] = rows[i];
   }
+
   free(dropped);
   free(ranges);
   free(heads);
@@ -2147,8 +2228,11 @@ static text_item* rows_for_independent_roots(const rmi_scene* ctx,
   return out;
 }
 
+/* Builds the page text from the collected roots: one root is used as is,
+ * independent roots are reordered, overlapping ones are merged. */
 static rm_status compose_roots(rmi_scene* ctx, const text_roots* roots) {
   if (!ctx->has_text) return RM_OK;
+
   rm_vec parts;
   rm_vec_init(&parts, sizeof(text_item));
   bool repeated = roots->count > 1, conflict = false;
@@ -2156,32 +2240,45 @@ static rm_status compose_roots(rmi_scene* ctx, const text_roots* roots) {
   const text_item* rows = roots->rows.data;
   size_t row_count = roots->rows.count;
   text_item* sorted = nullptr;
+
   if (repeated && roots->rows.count) {
     row_ends = calloc(roots->rows.count, sizeof *row_ends);
     bool ok = row_ends != nullptr;
+
     if (ok) sorted = rows_for_independent_roots(ctx, roots, &row_count, &ok);
+
     if (!ok) {
       free(row_ends);
       free(sorted);
       return RM_ERR_OUT_OF_MEMORY;
     }
+
     if (sorted) rows = sorted;
   }
+
   rm_status status = rmi_split_root_runs(rows, row_count, row_ends, &parts);
+
   if (status == RM_OK && repeated)
     status = merge_root_parts(rows, row_ends, &parts, &conflict);
+
   free(row_ends);
   free(sorted);
+
   if (status == RM_OK)
     status = compose(parts.data, parts.count, ctx->collect_flat_map, &ctx->text,
                      repeated ? &conflict : nullptr);
+
   rm_vec_free(&parts);
+
   if (status == RM_ERR_OUT_OF_MEMORY) return status;
+
   if (status != RM_OK) {
     layout_free(&ctx->text);
     ctx->has_text = false;
   }
+
   if (status != RM_OK || conflict) ctx->other_blocks++;
+
   return RM_OK;
 }
 
@@ -2192,35 +2289,46 @@ static rm_status compose_roots(rmi_scene* ctx, const text_roots* roots) {
 static rm_status parse_author_ids(rmi_scene* ctx, rm_reader* reader,
                                   size_t end) {
   uint64_t count;
+
   if (rm_read_varuint(reader, &count) != RM_OK) return RM_OK;
+
   for (uint64_t n = 0; n < count && reader->offset < end; n++) {
     uint32_t index, length;
     uint8_t type;
     size_t sub_end;
+
     if (rm_read_tag(reader, &index, &type) != RM_OK || type != RM_TAG_LENGTH4 ||
         rm_read_u32(reader, &length) != RM_OK ||
         !rm_fits_within(reader, length, end, &sub_end))
       return RM_OK;
+
     rm_reader entry = *reader;
     entry.size = sub_end;
     reader->offset = sub_end;
+
     if (index != 0) continue;
+
     uint64_t size;
     const uint8_t* uuid;
     rmi_author_id id;
+
     if (rm_read_varuint(&entry, &size) != RM_OK || size != 16 ||
         rm_read_bytes(&entry, 16, &uuid) != RM_OK ||
         rm_read_u16(&entry, &id.author) != RM_OK || id.author > UINT8_MAX)
       continue;
+
     memcpy(id.uuid, uuid, 16);
     rmi_author_id* known = ctx->author_ids.data;
     size_t k = 0;
+
     while (k < ctx->author_ids.count && known[k].author != id.author) k++;
+
     if (k < ctx->author_ids.count)
       known[k] = id;
     else if (!rm_vec_push(&ctx->author_ids, &id))
       return RM_ERR_OUT_OF_MEMORY;
   }
+
   return RM_OK;
 }
 
@@ -2252,6 +2360,7 @@ static rm_status parse_root_text(rmi_scene* ctx, rm_reader* reader, size_t end,
     size_t saved = reader->offset;
     uint32_t index;
     uint8_t type;
+
     if (rm_read_tag(reader, &index, &type) != RM_OK) {
       reader->offset = saved;
       break;
@@ -2261,37 +2370,47 @@ static rm_status parse_root_text(rmi_scene* ctx, rm_reader* reader, size_t end,
      * and stopping at it would leave it unread. */
     if (type == RM_TAG_BYTE4) {
       float raw;
+
       if (rm_read_f32(reader, &raw) != RM_OK) {
         reader->offset = saved;
         break;
       }
+
       double value = (double)raw;
+
       if (index == TAG_COLUMN_WIDTH && isfinite(value) && value > 0) {
         layout.has_column_width = true;
         layout.column_width = value;
       }
+
       continue;
     }
+
     if (type != RM_TAG_LENGTH4) {
       reader->offset = saved;
       break;
     }
 
     uint32_t length;
+
     if (rm_read_u32(reader, &length) != RM_OK) {
       if (index == TAG_TEXT_ITEMS) {
         status = RM_ERR_MALFORMED_PAGE;
         goto done;
       }
+
       reader->offset = saved;
       break;
     }
+
     size_t sub_end;
+
     if (!rm_fits_within(reader, length, end, &sub_end)) {
       if (index == TAG_TEXT_ITEMS) {
         status = RM_ERR_MALFORMED_PAGE;
         goto done;
       }
+
       reader->offset = saved;
       break;
     }
@@ -2306,6 +2425,7 @@ static rm_status parse_root_text(rmi_scene* ctx, rm_reader* reader, size_t end,
       rm_vec_init(&items, sizeof(text_item));
       bool items_env_err = false;
       status = parse_text_items(ctx, &inner, &items, &items_env_err);
+
       if (status == RM_ERR_OUT_OF_MEMORY || items_env_err) goto done;
 
       /* An unreadable item discards the item list. With its container
@@ -2316,6 +2436,7 @@ static rm_status parse_root_text(rmi_scene* ctx, rm_reader* reader, size_t end,
         rm_vec_init(&items, sizeof(text_item));
         status = RM_OK;
       }
+
       rm_vec_free(&layout.styles);
       rm_vec_init(&layout.styles, sizeof(rmi_style_entry));
       bool found_styles = false;
@@ -2324,12 +2445,15 @@ static rm_status parse_root_text(rmi_scene* ctx, rm_reader* reader, size_t end,
         size_t sib_saved = inner.offset;
         uint32_t sib_tag;
         uint8_t sib_type;
+
         if (rm_read_tag(&inner, &sib_tag, &sib_type) != RM_OK) break;
+
         if (sib_tag == 2 && sib_type == RM_TAG_LENGTH4) {
           inner.offset = sib_saved;
           found_styles = true;
           break;
         }
+
         if (rmi_skip_tagged_value(&inner, sib_type, nullptr) != RM_OK) break;
       }
 
@@ -2337,18 +2461,24 @@ static rm_status parse_root_text(rmi_scene* ctx, rm_reader* reader, size_t end,
         bool styles_env_err = false;
         status =
             parse_paragraph_styles(&inner, &layout.styles, &styles_env_err);
+
         if (status == RM_ERR_OUT_OF_MEMORY || styles_env_err) goto done;
+
         if (status != RM_OK) {
           rm_vec_free(&layout.styles);
           rm_vec_init(&layout.styles, sizeof(rmi_style_entry));
           status = RM_OK;
         }
       }
+
     } else if (index == TAG_TEXT_POSITION && length >= 16) {
       double x, y;
       status = rm_read_f64(reader, &x);
+
       if (status != RM_OK) goto done;
+
       status = rm_read_f64(reader, &y);
+
       if (status != RM_OK) goto done;
 
       /* Left unset when it is not a place: the block ends by refusing text
@@ -2359,18 +2489,22 @@ static rm_status parse_root_text(rmi_scene* ctx, rm_reader* reader, size_t end,
         layout.origin_y = y;
         has_origin = true;
       }
+
     } else if (index == TAG_TEXT_SETTINGS) {
       rm_reader settings = *reader;
       settings.size = sub_end;
       uint32_t stag;
       uint8_t stype;
       rm_reader sfield;
+
       while (rmi_next_text_settings_field(&settings, &stag, &stype, &sfield)) {
         read_settings_width_value(stag, stype, sfield, &width_stamp,
                                   &has_settings_width, &settings_width);
       }
     }
+
     status = rm_read_seek(reader, sub_end);
+
     if (status != RM_OK) goto done;
   }
 
@@ -2398,6 +2532,7 @@ static rm_status parse_root_text(rmi_scene* ctx, rm_reader* reader, size_t end,
     ctx->text.origin_y = layout.origin_y;
     ctx->text.has_column_width = layout.has_column_width;
     ctx->text.column_width = layout.column_width;
+
     for (size_t i = 0; i < layout.styles.count; i++) {
       if (!rm_vec_push(&ctx->text.styles, rm_vec_at(&layout.styles, i))) {
         status = RM_ERR_OUT_OF_MEMORY;
@@ -2405,6 +2540,7 @@ static rm_status parse_root_text(rmi_scene* ctx, rm_reader* reader, size_t end,
       }
     }
   }
+
   if (!roots->count) {
     roots->rows = items;
     items = (rm_vec){0};
@@ -2412,12 +2548,14 @@ static rm_status parse_root_text(rmi_scene* ctx, rm_reader* reader, size_t end,
     for (size_t i = 0; i < items.count; i++) {
       text_item* row = rm_vec_at(&items, i);
       row->source = roots->count;
+
       if (!rm_vec_push(&roots->rows, row)) {
         status = RM_ERR_OUT_OF_MEMORY;
         goto done;
       }
     }
   }
+
   roots->count++;
   *out_found = true;
 done:
@@ -2813,6 +2951,7 @@ void rmi_scene_free_scratch(rmi_scene* ctx) {
   rm_idmap_free(&ctx->visibility_of_node);
   rm_vec_free(&ctx->visibility_stamps);
   rm_vec_free(&ctx->author_ids);
+
   if (ctx->has_text) layout_free(&ctx->text);
 }
 
@@ -2876,6 +3015,7 @@ static rm_status parse_blocks(rmi_scene* ctx, text_roots* roots,
     uint8_t current_version = block.current_version;
     uint8_t block_type = block.type;
     uint8_t max_min = rmi_block_supported_version(block_type);
+
     if (max_min != 0 && block.min_version > max_min) {
       if (error) {
         *error = (rm_error){.status = RM_ERR_UNSUPPORTED_BLOCK_VERSION,
@@ -2885,11 +3025,13 @@ static rm_status parse_blocks(rmi_scene* ctx, text_roots* roots,
                  "block 0x%02x at offset %zu requires reader %u (supported %u)",
                  block_type, block.start, block.min_version, max_min);
       }
+
       return RM_ERR_UNSUPPORTED_BLOCK_VERSION;
     }
 
     rm_reader inner = *reader;
     inner.size = block_end;
+
     switch (block_type) {
       case RM_BLOCK_SCENE_LINE_ITEM: {
         /* A stroke we did not understand is a lost piece of the drawing, but
@@ -2897,6 +3039,7 @@ static rm_status parse_blocks(rmi_scene* ctx, text_roots* roots,
         rmi_scene_item item;
         rm_status status = parse_line_item(
             ctx, &inner, current_version > 2 ? 2 : current_version, &item);
+
         if (status == RM_OK) {
           RM_TRY(keep_scene_item(ctx, &item, block.start));
         } else if (status == RM_ERR_OUT_OF_MEMORY) {
@@ -2905,6 +3048,7 @@ static rm_status parse_blocks(rmi_scene* ctx, text_roots* roots,
           ctx->unreadable_strokes += 1;
           ctx_note_failure(ctx, status);
         }
+
         break;
       }
 
@@ -2919,12 +3063,15 @@ static rm_status parse_blocks(rmi_scene* ctx, text_roots* roots,
          * layers: a deleted layer keeps its 0x02 and its 0x04, and only this
          * block says it is gone. */
         rmi_tree_event event;
+
         if (parse_scene_tree(&inner, &event) == RM_OK) {
           if (!rm_vec_push(&ctx->tree_events, &event))
             return RM_ERR_OUT_OF_MEMORY;
+
         } else {
           ctx->other_blocks += 1;
         }
+
         break;
       }
 
@@ -2935,12 +3082,14 @@ static rm_status parse_blocks(rmi_scene* ctx, text_roots* roots,
          * kept, but not where they were. */
         rmi_scene_item item;
         rm_status status = parse_group_item(ctx, &inner, &item);
+
         if (status == RM_OK) {
           RM_TRY(keep_scene_item(ctx, &item, block.start));
         } else {
           ctx->other_blocks += 1;
           ctx_note_failure(ctx, status);
         }
+
         break;
       }
 
@@ -2949,11 +3098,13 @@ static rm_status parse_blocks(rmi_scene* ctx, text_roots* roots,
          * stroke's, no value. It holds a position in the chain, and dropping
          * it would unhook whatever hangs on it. */
         rmi_scene_item item;
+
         if (parse_scene_tombstone(&inner, &item) == RM_OK) {
           RM_TRY(keep_scene_item(ctx, &item, block.start));
         } else {
           ctx->other_blocks += 1;
         }
+
         break;
       }
 
@@ -2962,10 +3113,13 @@ static rm_status parse_blocks(rmi_scene* ctx, text_roots* roots,
          * name them. Unread, a page of captures comes out blank — the tablet
          * rasterises a capture whole, and nothing of it lives anywhere else. */
         rm_status status = parse_attachment_map(ctx, &inner);
+
         if (status != RM_OK) {
           if (status == RM_ERR_OUT_OF_MEMORY) return status;
+
           ctx->other_blocks += 1;
         }
+
         break;
       }
 
@@ -2975,35 +3129,42 @@ static rm_status parse_blocks(rmi_scene* ctx, text_roots* roots,
          * log, the same as a stroke's. */
         rmi_scene_item item;
         rm_status status = parse_image_item(ctx, &inner, &item);
+
         if (status == RM_OK) {
           RM_TRY(keep_scene_item(ctx, &item, block.start));
         } else {
           ctx->other_blocks += 1;
           ctx_note_failure(ctx, status);
         }
+
         break;
       }
 
       case RM_BLOCK_TREE_NODE: {
         rmi_tree_node node;
+
         if (rmi_parse_tree_node(&inner, block_end, nullptr, &node, nullptr) ==
             RM_OK) {
           if (node.has_anchor || node.has_origin_x) {
             uint64_t index;
+
             if (!rm_idmap_get(&ctx->anchor_of_node, node.id, &index)) {
               index = ctx->node_anchors.count;
+
               if (!rm_vec_push(&ctx->node_anchors, &(rmi_node_anchor){0}) ||
                   !rm_idmap_set(&ctx->anchor_of_node, node.id, index))
                 return RM_ERR_OUT_OF_MEMORY;
             }
 
             rmi_node_anchor* a = rm_vec_at(&ctx->node_anchors, index);
+
             if (node.has_anchor &&
                 !rm_stamp_newer(a->target_stamp, node.target_stamp)) {
               a->anchor = node.anchor;
               a->target_stamp = node.target_stamp;
               a->has_target = true;
             }
+
             if (node.has_origin_x &&
                 !rm_stamp_newer(a->origin_stamp, node.origin_stamp)) {
               a->origin_x = node.origin_x;
@@ -3011,10 +3172,12 @@ static rm_status parse_blocks(rmi_scene* ctx, text_roots* roots,
               a->has_origin_x = true;
             }
           }
+
           RM_TRY(apply_visibility(ctx, &node));
         } else {
           ctx->other_blocks += 1;
         }
+
         break;
       }
 
@@ -3025,8 +3188,10 @@ static rm_status parse_blocks(rmi_scene* ctx, text_roots* roots,
         bool found = false;
         rm_status status =
             parse_root_text(ctx, &inner, block_end, roots, &found);
+
         if (status == RM_ERR_OUT_OF_MEMORY) return status;
         if (!found) ctx->other_blocks += 1;
+
         break;
       }
 
@@ -3038,6 +3203,7 @@ static rm_status parse_blocks(rmi_scene* ctx, text_roots* roots,
          * loss — only a highlight that is there and would not read is. */
         rmi_scene_item item;
         rm_status status = parse_glyph_item(ctx, &inner, block_end, &item);
+
         if (status == RM_ERR_OUT_OF_MEMORY) return status;
 
         if (status == RM_OK) {
@@ -3055,6 +3221,7 @@ static rm_status parse_blocks(rmi_scene* ctx, text_roots* roots,
           ctx->other_blocks += 1;
           ctx_note_failure(ctx, status);
         }
+
         break;
       }
 
@@ -3356,10 +3523,12 @@ rm_status rmi_scene_read_blocks_ex(const uint8_t* data, size_t size,
       .root_document_visible = true,
   };
   ctx->arena = rm_arena_create();
+
   if (ctx->arena == nullptr) {
     rmi_error_set(out_error, RM_ERR_OUT_OF_MEMORY, 0, 0, nullptr);
     return RM_ERR_OUT_OF_MEMORY;
   }
+
   rm_reader_init(&ctx->reader, data, size);
   ctx->reader.offset = RM_HEADER_LENGTH;
   rm_vec_init(&ctx->items, sizeof(rmi_scene_item));
@@ -3375,14 +3544,20 @@ rm_status rmi_scene_read_blocks_ex(const uint8_t* data, size_t size,
 
   text_roots roots = {0};
   rm_status status = parse_blocks(ctx, &roots, out_error);
+
   if (status == RM_OK) status = compose_roots(ctx, &roots);
+
   rm_vec_free(&roots.rows);
+
   if (status == RM_OK) status = split_scene_tombstones(ctx);
+
   if (status != RM_OK) {
     rmi_scene_destroy(ctx);
+
     if (status != RM_ERR_UNSUPPORTED_BLOCK_VERSION)
       rmi_error_set(out_error, status, 0, 0, nullptr);
   }
+
   return status;
 }
 

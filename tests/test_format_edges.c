@@ -502,6 +502,8 @@ static void glyph_range_edits_preserve_field_order(void) {
   }
 }
 
+/* Pins neighbour links that cross roots, a repeated UTF-8 run, and a cycle
+ * between roots that counts as a lost block. */
 static void cross_root_links(void) {
   rm_buf page;
   start_page(&page);
@@ -550,6 +552,8 @@ static void disjoint_roots_follow_identifier_order(void) {
   rm_buf_free(&page);
 }
 
+/* Pins that roots with disjoint identifiers compose into one text and that
+ * text edits on such a page are refused. */
 static void disjoint_roots_compose(void) {
   rm_buf page;
   start_page(&page);
@@ -1774,6 +1778,8 @@ static void unlinked_children_inherit_layer_visibility(void) {
   }
 }
 
+/* Pins that a SceneInfo with tag 7 before tag 6 still yields the column
+ * width, and that an edit leaves ink and SceneInfo bytes unchanged. */
 static void paper_pro_first_column(void) {
   rm_buf page, info = {0};
   start_page(&page);
@@ -1816,8 +1822,6 @@ static void paper_pro_first_column(void) {
   rm_buf_free(&page);
 }
 
-/* Pages opened on a Paper Pro Move 3.30; tests/fixtures/roots/README.md
- * lists what each holds. The text is what the tablet showed. */
 /* Outside what the captures show the roots keep their file order: an
  * empty second root, a run of drops, a right link, a cycle through a drop,
  * an AuthorIds entry that is not field 0. */
@@ -1888,17 +1892,26 @@ static void independent_roots_outside_the_captures(void) {
   size_t n = 0;
   uint8_t* data = rm_test_read_file(path, &n);
   RM_CHECK(data, "e3 reads");
+
   if (!data) return;
+
   /* Author 2's entry: tag, length, 16, then sixteen 0xee. */
   size_t at = 0;
+
   for (size_t i = 6; i + 17 <= n && !at; i++) {
     if (data[i] != 0x10) continue;
+
     size_t k = 1;
+
     while (k <= 16 && data[i + k] == 0xee) k++;
+
     if (k == 17) at = i - 5;
   }
+
   RM_CHECK(at && data[at] == 0x0c, "e3 names author 2 in field 0");
+
   if (at) data[at] = 0x1c;
+
   parsed = parse(data, n);
   expect_lines(parsed, (const char*[]){"A2 SHOWNA1 "}, 1,
                "an entry outside field 0 leaves author 2 unnamed");
@@ -1906,6 +1919,9 @@ static void independent_roots_outside_the_captures(void) {
   free(data);
 }
 
+/* Pages opened on a Paper Pro Move 3.30: each fixture in roots/ must read as
+ * the text the tablet showed, with nothing lost. tests/fixtures/roots/README.md
+ * lists what each page holds. */
 static void independent_root_captures(void) {
   static const struct {
     const char* name;
@@ -1917,6 +1933,7 @@ static void independent_root_captures(void) {
       {"e2", "A2 SHOWNA1 "},   {"e3", "SHOWNA1 A2 "},
       {"e4", "A2 SHOWNA1 "},   {"f", "SHOWNX1 X2 X3 Y "},
   };
+
   for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
     char path[1024];
     snprintf(path, sizeof path, "%s/roots/%s.rm", RM_FIXTURE_DIR,
@@ -1924,7 +1941,9 @@ static void independent_root_captures(void) {
     size_t n = 0;
     uint8_t* data = rm_test_read_file(path, &n);
     RM_CHECK(data, "%s reads", cases[i].name);
+
     if (!data) continue;
+
     rm_page* page = parse(data, n);
     expect_lines(page, &cases[i].text, 1, cases[i].name);
     RM_CHECK(page && page->skipped_blocks == 0, "%s loses nothing",
@@ -1934,6 +1953,8 @@ static void independent_root_captures(void) {
   }
 }
 
+/* Pins the text, identifier order and loss count for pages whose roots repeat
+ * the same records, and whether the editor accepts them. */
 static void repeated_root_captures(void) {
   /* Counters in display order. X belongs to author 3, all others to 2.
    * For rejected captures the preview is our deterministic fallback. */
@@ -1970,6 +1991,7 @@ static void repeated_root_captures(void) {
       {"pin-order-3-1", "ZQAB", {43, 40, 41, 42}, 0, RM_OK},
       {"pin-order-3-2", "ZQAB", {43, 40, 41, 42}, 0, RM_OK},
   };
+
   for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
     const char* name = cases[i].name;
     char path[1024];
@@ -1977,7 +1999,9 @@ static void repeated_root_captures(void) {
     size_t n = 0;
     uint8_t* data = rm_test_read_file(path, &n);
     RM_CHECK(data, "%s reads", name);
+
     if (!data) continue;
+
     rm_page* page = parse(data, n);
     expect_lines(page, &cases[i].text, 1, name);
     RM_CHECK(page && page->skipped_blocks == cases[i].lost, "%s loss", name);
@@ -1985,22 +2009,27 @@ static void repeated_root_captures(void) {
     rmi_scene scene;
     rm_status status = rmi_scene_read_blocks_ex(data, n, true, &scene, nullptr);
     RM_CHECK(status == RM_OK, "%s flat map", name);
+
     if (status == RM_OK) {
       size_t len = strlen(cases[i].text);
       RM_CHECK(scene.text.flat_ids.count == len, "%s ID count", name);
+
       for (size_t j = 0; j < len && j < scene.text.flat_ids.count; j++) {
         rm_crdt_id* id = rm_vec_at(&scene.text.flat_ids, j);
         RM_CHECK(id->author == (cases[i].text[j] == 'X' ? 3 : 2) &&
                      id->counter == cases[i].counters[j],
                  "%s ID %zu", name, j);
       }
+
       rmi_scene_destroy(&scene);
     }
+
     rm_edit_session* session = nullptr;
     status = rm_edit_open(data, n, &session, nullptr);
     RM_CHECK(status == cases[i].open_status &&
                  (session != nullptr) == (cases[i].open_status == RM_OK),
              "%s edit open", name);
+
     if (session) {
       RM_CHECK(rm_edit_replace_text(session, 0, 0, "!", (rm_item_id){2, 900},
                                     nullptr) == RM_ERR_UNVERIFIED,
@@ -2010,6 +2039,7 @@ static void repeated_root_captures(void) {
       RM_CHECK(size == n && !memcmp(bytes, data, n), "%s unchanged", name);
       rm_edit_close(session);
     }
+
     free(data);
   }
 }

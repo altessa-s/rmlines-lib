@@ -100,22 +100,28 @@ static rm_status load_rows(text_rows* t, rm_reader root) {
   /* Find the lists (tag 2) among the root's fields. Four-byte fields are
    * stepped over; anything else ends the walk where the reader stops. */
   t->lists_start = root.offset;
+
   while (root.offset < root.size) {
     size_t saved = root.offset;
     uint32_t tag;
     uint8_t type;
+
     if (rm_read_tag(&root, &tag, &type) != RM_OK) {
       root.offset = saved;
       break;
     }
+
     if (type == RM_TAG_BYTE4) {
       const uint8_t* ignored;
+
       if (rm_read_bytes(&root, 4, &ignored) != RM_OK) {
         root.offset = saved;
         break;
       }
+
       continue;
     }
+
     if (type != RM_TAG_LENGTH4) {
       root.offset = saved;
       break;
@@ -123,20 +129,25 @@ static rm_status load_rows(text_rows* t, rm_reader root) {
 
     uint32_t len;
     size_t sub_end;
+
     if (rm_read_u32(&root, &len) != RM_OK ||
         !rm_fits_within(&root, len, root.size, &sub_end)) {
       if (tag == 2) return RM_ERR_MALFORMED_PAGE;
+
       root.offset = saved;
       break;
     }
+
     if (tag == 2) {
       t->has_lists = true;
       t->lists_start = saved;
       t->lists = root;
       t->lists.size = sub_end;
     }
+
     root.offset = sub_end;
   }
+
   if (!t->has_lists) {
     t->lists_start = root.offset;
     return RM_OK;
@@ -144,18 +155,23 @@ static rm_status load_rows(text_rows* t, rm_reader root) {
 
   rm_reader lists = t->lists;
   t->items_start = lists.offset;
+
   if (!rm_match_tag(&lists, 1, RM_TAG_LENGTH4)) return RM_OK;
   if (rm_read_subblock(&lists, &t->items) != RM_OK)
     return RM_ERR_MALFORMED_PAGE;
+
   t->has_items = true;
 
   rm_reader items = t->items;
   t->rows_start = items.offset;
+
   if (!rm_match_tag(&items, 1, RM_TAG_LENGTH4)) return RM_OK;
   if (rm_read_subblock(&items, &t->rows) != RM_OK) return RM_ERR_MALFORMED_PAGE;
+
   t->has_rows = true;
 
   rm_reader rows = t->rows;
+
   if (rm_read_count(&rows, &t->declared_count) != RM_OK)
     return RM_ERR_MALFORMED_PAGE;
 
@@ -164,18 +180,22 @@ static rm_status load_rows(text_rows* t, rm_reader root) {
   rm_vec_init(&rec_vec, sizeof(text_item));
   rm_vec_init(&suf_vec, sizeof(uint8_t));
   t->arena = rm_arena_create();
+
   if (!t->arena) return RM_ERR_OUT_OF_MEMORY;
 
   rm_status status = RM_OK;
+
   for (size_t i = 0; i < t->declared_count; ++i) {
     size_t row_start = rows.offset;
     rm_reader raw_row = {0};
     rmi_row_envelope_status env =
         rmi_next_text_row_envelope(&rows, rows.size, &row_start, &raw_row);
+
     if (env == RM_ROW_EOF) {
       t->rows_suffix_start = rows.size;
       break;
     }
+
     if (env == RM_ROW_SHORT_PREFIX) {
       status = RM_ERR_MALFORMED_PAGE;
       goto done_vecs;
@@ -187,32 +207,40 @@ static rm_status load_rows(text_rows* t, rm_reader root) {
       t->stopped_early = true;
       break;
     }
+
     text_item item;
     bool has_suf = false;
     status = row_value(raw_row, &item, t->arena, &has_suf);
+
     if (status != RM_OK) {
       if (status != RM_ERR_OUT_OF_MEMORY) status = RM_ERR_MALFORMED_PAGE;
+
       goto done_vecs;
     }
 
     uint8_t suf_u8 = has_suf ? 1u : 0u;
     rm_reader raw_wire = {
         .data = rows.data, .offset = row_start, .size = rows.offset};
+
     if (!rm_vec_push(&raw_vec, &raw_wire) || !rm_vec_push(&rec_vec, &item) ||
         !rm_vec_push(&suf_vec, &suf_u8)) {
       status = RM_ERR_OUT_OF_MEMORY;
       goto done_vecs;
     }
+
     t->decoded_count += 1u;
   }
+
   /* When readable rows follow an extension, they still count towards the
    * declared total: the rewrite keeps them, and their number, after the
    * rows it writes. */
   if (!t->stopped_early) t->rows_suffix_start = rows.offset;
+
   if (t->stopped_early && t->rows_suffix_start < rows.size &&
       suffix_contains_bounded_rows(rows, rows.size)) {
     status =
         rmi_text_row_surplus(t->declared_count, t->decoded_count, &t->surplus);
+
     if (status != RM_OK) goto done_vecs;
   }
 
@@ -221,6 +249,7 @@ static rm_status load_rows(text_rows* t, rm_reader root) {
   rm_vec parts;
   rm_vec_init(&parts, sizeof(text_item));
   status = rm_split_text_runs_checked(rec_vec.data, rec_vec.count, &parts);
+
   if (status != RM_OK) {
     rm_vec_free(&parts);
     goto done_vecs;
@@ -230,17 +259,21 @@ static rm_status load_rows(text_rows* t, rm_reader root) {
   raw_vec.data = nullptr;
   t->has_value_suffix =
       calloc(suf_vec.count ? suf_vec.count : 1u, sizeof(bool));
+
   if (!t->has_value_suffix) {
     rm_vec_free(&parts);
     status = RM_ERR_OUT_OF_MEMORY;
     goto done_vecs;
   }
+
   const uint8_t* sufs = suf_vec.data;
+
   for (size_t i = 0; i < suf_vec.count; ++i)
     t->has_value_suffix[i] = sufs[i] != 0;
 
   t->records = parts.data;
   t->count = parts.count;
+
   if (!rm_text_record_order(t->records, t->count, &t->order, nullptr)) {
     status = RM_ERR_OUT_OF_MEMORY;
   }
@@ -778,21 +811,26 @@ static void read_column_setting(rm_reader body, column_setting* column) {
     uint32_t index;
     uint8_t type;
     rm_reader field = {0};
+
     if (rm_read_tag(&body, &index, &type) != RM_OK ||
         rmi_skip_tagged_value(&body, type, &field) != RM_OK)
       break;
     if (type != RM_TAG_LENGTH4) continue;
+
     if (index == 5) {
       uint32_t width, height;
+
       if (rm_read_u32(&field, &width) == RM_OK &&
           rm_read_u32(&field, &height) == RM_OK && width && height) {
         column->screen_width = width;
         column->screen_height = height;
       }
+
     } else if (index == 9) {
       rm_reader value;
       uint64_t mode;
       rm_crdt_id stamp;
+
       if (rm_read_crdt(&field, 1, &stamp) == RM_OK &&
           sub(&field, 2, &value) == RM_OK &&
           rm_read_varuint(&value, &mode) == RM_OK &&
@@ -853,34 +891,44 @@ static rm_status rewrite_file(rm_reader r, size_t start, size_t end,
                               const rm_idmap* newline_ambiguous_ids,
                               rm_buf* file) {
   if (r.size < RM_HEADER_LENGTH) return RM_ERR_UNEXPECTED_EOF;
+
   size_t effective_root_start = SIZE_MAX;
   rm_reader scan = {.data = r.data, .size = r.size, .offset = RM_HEADER_LENGTH};
+
   while (rm_reader_remaining(&scan) >= 8) {
     rm_block_header b;
     RM_TRY(rm_read_block_header(&scan, &b));
+
     if (b.type == RM_BLOCK_ROOT_TEXT) {
       if (effective_root_start != SIZE_MAX) return RM_ERR_UNVERIFIED;
+
       effective_root_start = b.start;
     }
+
     scan.offset = b.end;
   }
 
   rm_text_counts totals = {1, 1};
+
   if (expected != nullptr) {
     rm_text_counts_add(&totals, (const char*)expected->bytes, expected->count);
   }
+
   bool found = false;
   column_setting column = {0};
   size_t limit = rmi_block_limit();
   rm_buf_append(file, r.data, RM_HEADER_LENGTH);
   r.offset = RM_HEADER_LENGTH;
+
   while (rm_reader_remaining(&r) >= 8) {
     rm_block_header b;
     RM_TRY(rm_read_block_header(&r, &b));
 
     rm_reader body = r;
     body.size = b.end;
+
     if (b.type == RM_BLOCK_SCENE_INFO) read_column_setting(body, &column);
+
     if ((b.type == RM_BLOCK_ROOT_TEXT && b.start == effective_root_start) ||
         b.type == RM_BLOCK_PAGE_INFO) {
       rm_buf changed = {0};
@@ -889,9 +937,11 @@ static rm_status rewrite_file(rm_reader r, size_t start, size_t end,
               ? change_root(body, start, end, insertion, fresh, removed,
                             newline_ambiguous_ids, &changed)
               : update_stats(body, totals, &changed);
+
       if (b.type == RM_BLOCK_ROOT_TEXT) found = true;
       if (status == RM_OK && changed.count > limit)
         status = RM_ERR_TOO_MANY_TO_NUMBER;
+
       if (status == RM_OK) {
         rm_write_u32(file, (uint32_t)changed.count);
         rm_buf_append(file, r.data + b.start + 4, 4);
@@ -899,28 +949,36 @@ static rm_status rewrite_file(rm_reader r, size_t start, size_t end,
       }
 
       rm_buf_free(&changed);
+
       if (status != RM_OK) return status;
+
     } else
       rm_buf_append(file, r.data + b.start, b.end - b.start);
     r.offset = b.end;
   }
+
   if (!found) {
     rm_buf root = {0}, changed = {0};
     empty_root(&root, &column);
 
     rm_status status = rmi_buf_status(&root);
+
     if (status == RM_OK) {
       status = change_root((rm_reader){.data = root.bytes, .size = root.count},
                            start, end, insertion, fresh, removed,
                            newline_ambiguous_ids, &changed);
     }
+
     if (status == RM_OK)
       rm_write_top_block(file, RM_BLOCK_ROOT_TEXT, 1, 1, changed.bytes,
                          changed.count);
+
     rm_buf_free(&root);
     rm_buf_free(&changed);
+
     if (status != RM_OK) return status;
   }
+
   rm_buf_append(file, r.data + r.offset, rm_reader_remaining(&r));
   return rmi_buf_status(file);
 }
