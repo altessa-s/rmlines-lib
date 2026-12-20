@@ -11,6 +11,7 @@
 
 #include "rm_model_internal.h"
 
+/* The status as a bare English phrase. */
 const char* rm_status_string(rm_status status) {
   switch (status) {
     case RM_OK:
@@ -41,15 +42,20 @@ const char* rm_status_string(rm_status status) {
     case RM_ERR_INCOMPLETE_PAGE:
       return "blocks of the page would not read";
   }
+
   return "an error without a name";
 }
 
+/* Whether two identifiers have the same author and counter. */
 bool rm_item_id_equal(rm_item_id a, rm_item_id b) {
   return a.author == b.author && a.counter == b.counter;
 }
 
+/* Write `author:counter` into `out`, truncated to `size`, and return the length
+ * the whole spelling takes. */
 int rm_item_id_format(rm_item_id id, char* out, size_t size) {
   if (out == nullptr && size != 0) return -1;
+
   return snprintf(out, size, "%u:%llu", (unsigned)id.author,
                   (unsigned long long)id.counter);
 }
@@ -62,39 +68,56 @@ int rm_item_id_format(rm_item_id id, char* out, size_t size) {
 static bool parse_decimal(const char* text, size_t length, uint64_t limit,
                           uint64_t* out) {
   bool negative = false;
+
   if (length > 0 && (text[0] == '+' || text[0] == '-')) {
     negative = text[0] == '-';
     text += 1;
     length -= 1;
   }
+
   if (length == 0) return false;
+
   uint64_t value = 0;
+
   for (size_t i = 0; i < length; i += 1) {
     if (text[i] < '0' || text[i] > '9') return false;
+
     uint64_t digit = (uint64_t)(text[i] - '0');
+
     if (value > (limit - digit) / 10u) return false;
+
     value = value * 10u + digit;
   }
+
   if (negative && value != 0) return false;
+
   *out = value;
   return true;
 }
 
+/* Read an `author:counter` spelling; false for anything else, leaving `*out`
+ * alone. */
 bool rm_item_id_parse(const char* text, rm_item_id* out) {
   if (text == nullptr || out == nullptr) return false;
+
   const char* colon = strchr(text, ':');
+
   if (colon == nullptr) return false;
+
   const char* counter_text = colon + 1;
   uint64_t author, counter;
+
   if (!parse_decimal(text, (size_t)(colon - text), UINT8_MAX, &author) ||
       !parse_decimal(counter_text, strlen(counter_text), UINT64_MAX,
                      &counter)) {
     return false;
   }
+
   *out = (rm_item_id){.author = (uint8_t)author, .counter = counter};
   return true;
 }
 
+/* Whether the writer can put this tool down. */
 bool rmi_pen_tool_valid(rm_pen_tool tool) {
   switch (tool) {
     case RM_TOOL_PAINTBRUSH_1:
@@ -124,6 +147,7 @@ bool rmi_pen_tool_valid(rm_pen_tool tool) {
   }
 }
 
+/* Whether the colour is an index the palette names. */
 bool rmi_pen_color_valid(rm_pen_color color) {
   return (int32_t)color >= (int32_t)RM_COLOR_BLACK &&
          (int32_t)color <= (int32_t)RM_COLOR_HIGHLIGHTER_GRAY;
@@ -152,6 +176,8 @@ static bool in_list(const double* list, size_t count, double value) {
   return false;
 }
 
+/* Whether the thickness scale is one the tablet writes for this tool: the base
+ * of a device, or the size setting times it. */
 bool rmi_pen_thickness_valid(rm_pen_tool tool, double thickness) {
   if (thickness == 1.0 || in_list(kDeviceBase, 3, thickness)) return true;
   if (rm_pen_tool_is_highlighter(tool)) return false;
@@ -226,6 +252,7 @@ bool rmi_stroke_color_valid(rm_pen_tool tool, rm_pen_color color,
 float rmi_resolved_column_width(uint64_t setting, uint32_t screen_width,
                                 uint32_t screen_height) {
   rm_text_column choice = RM_COLUMN_MEDIUM;
+
   if (setting <= 2u) {
     choice = (rm_text_column)setting;
   } else if (setting == 4u && screen_width != 0 && screen_height != 0) {
@@ -233,24 +260,31 @@ float rmi_resolved_column_width(uint64_t setting, uint32_t screen_width,
              : screen_width < 1500u ? RM_COLUMN_MEDIUM
                                     : RM_COLUMN_WIDE;
   }
+
   return rm_text_column_width(choice);
 }
 
+/* Whether the key is null or all zero bytes. */
 bool rmi_uuid_is_nil(const uint8_t uuid[16]) {
   static constexpr uint8_t NIL_UUID[16] = {0};
+
   if (uuid == nullptr) return true;
+
   return memcmp(uuid, NIL_UUID, sizeof NIL_UUID) == 0;
 }
 
+/* Whether the tool is one of the erasers. */
 bool rm_pen_tool_is_eraser(rm_pen_tool tool) {
   return tool == RM_TOOL_ERASER || tool == RM_TOOL_ERASER_AREA ||
          tool == RM_TOOL_MASKED_ERASER;
 }
 
+/* Whether the tool is one of the highlighters. */
 bool rm_pen_tool_is_highlighter(rm_pen_tool tool) {
   return tool == RM_TOOL_HIGHLIGHTER_1 || tool == RM_TOOL_HIGHLIGHTER_2;
 }
 
+/* The list family a paragraph style belongs to, or RM_LIST_NONE. */
 rm_list_family rm_paragraph_style_list_family(rm_paragraph_style style) {
   switch (style) {
     case RM_PARA_BULLET:
@@ -269,6 +303,7 @@ rm_list_family rm_paragraph_style_list_family(rm_paragraph_style style) {
   }
 }
 
+/* Whether the style is an item of a bullet, checkbox or numbered list. */
 bool rm_paragraph_style_is_list_item(rm_paragraph_style style) {
   return rm_paragraph_style_list_family(style) != RM_LIST_NONE;
 }
@@ -278,6 +313,7 @@ bool rm_paragraph_style_is_list_item(rm_paragraph_style style) {
 rm_paragraph_style rm_paragraph_format_style(
     const rm_paragraph_format* format) {
   if (format == nullptr) return RM_PARA_UNKNOWN;
+
   switch (format->raw) {
     case 0:
       return RM_PARA_BASIC;
@@ -311,13 +347,17 @@ rm_paragraph_style rm_paragraph_format_style(
   }
 }
 
+/* Whether the record carries tag 2 or tag 3. */
 bool rm_paragraph_format_has_further_fields(const rm_paragraph_format* format) {
   if (format == nullptr) return false;
+
   return format->has_second || format->has_third;
 }
 
+/* The heading level of the paragraph: 1 to 3, or 0 when it is not a heading. */
 int rm_paragraph_format_heading_level(const rm_paragraph_format* format) {
   if (format == nullptr) return 0;
+
   switch (rm_paragraph_format_style(format)) {
     case RM_PARA_HEADING:
       return 1;
@@ -328,16 +368,19 @@ int rm_paragraph_format_heading_level(const rm_paragraph_format* format) {
   }
 }
 
+/* The nesting depth of a list item, counted from 1; 1 for anything else. */
 int rm_paragraph_format_level(const rm_paragraph_format* format) {
   if (format == nullptr) return 1;
   if (!rm_paragraph_style_is_list_item(rm_paragraph_format_style(format)))
     return 1;
   if (!format->has_third) return 1;
+
   return (int)(format->third & 0x0Fu) + 1;
 }
 
 /* The state bits of a checkbox item's `tag 3`. */
 constexpr uint32_t TICKED_BIT = 0x100u;
+/* Set on an item whose nested items are ticked. */
 constexpr uint32_t TICKED_NESTED_BIT = 0x200u;
 
 /* Whether the paragraph's style belongs to the checkbox family of lists. */
@@ -346,29 +389,39 @@ static bool is_checkbox(const rm_paragraph_format* format) {
          RM_LIST_CHECKBOX;
 }
 
+/* Whether tag 3 or the paragraph style says the checkbox is ticked. */
 bool rm_paragraph_format_is_ticked(const rm_paragraph_format* format) {
   if (format == nullptr) return false;
+
   rm_paragraph_style style = rm_paragraph_format_style(format);
+
   if (style == RM_PARA_CHECKBOX_CHECKED ||
       style == RM_PARA_CHECKBOX_CHECKED_NESTED)
     return true;
+
   return is_checkbox(format) && format->has_third &&
          (format->third & TICKED_BIT) != 0;
 }
 
+/* Whether bit 9 of tag 3 says an item nested under this one is ticked. */
 bool rm_paragraph_format_has_ticked_nested_items(
     const rm_paragraph_format* format) {
   if (format == nullptr) return false;
+
   return is_checkbox(format) && format->has_third &&
          (format->third & TICKED_NESTED_BIT) != 0;
 }
 
+/* How the checkbox of a paragraph is shown, reading the nested items when the
+ * file does not say. */
 rm_checkbox_state rm_text_block_checkbox_state(const rm_text_block* text,
                                                size_t paragraph) {
   if (text == nullptr || text->paragraphs == nullptr ||
       paragraph >= text->paragraph_count)
     return RM_CHECKBOX_NONE;
+
   const rm_paragraph* line = &text->paragraphs[paragraph];
+
   if (!line->has_format || !is_checkbox(&line->format)) return RM_CHECKBOX_NONE;
   if (rm_paragraph_format_is_ticked(&line->format)) return RM_CHECKBOX_TICKED;
   if (rm_paragraph_format_has_ticked_nested_items(&line->format))
@@ -377,19 +430,23 @@ rm_checkbox_state rm_text_block_checkbox_state(const rm_text_block* text,
   /* The nested items are the paragraphs after this one that stand deeper, up
    * to the first that does not — whatever their own families. */
   int level = rm_paragraph_format_level(&line->format);
+
   for (size_t next = paragraph + 1; next < text->paragraph_count; next += 1) {
     const rm_paragraph* nested = &text->paragraphs[next];
     bool listed =
         nested->has_format && rm_paragraph_style_is_list_item(
                                   rm_paragraph_format_style(&nested->format));
+
     if ((listed ? rm_paragraph_format_level(&nested->format) : 0) <= level)
       break;
     if (rm_paragraph_format_is_ticked(&nested->format))
       return RM_CHECKBOX_PARTIAL;
   }
+
   return RM_CHECKBOX_UNTICKED;
 }
 
+/* The width of the column in the file's units. */
 float rm_text_column_width(rm_text_column column) {
   switch (column) {
     case RM_COLUMN_NARROW:
@@ -399,9 +456,11 @@ float rm_text_column_width(rm_text_column column) {
     case RM_COLUMN_WIDE:
       return 1152.0f;
   }
+
   return 740.0f;
 }
 
+/* The number tag 9 of the scene block stores for the column. */
 uint8_t rm_text_column_setting(rm_text_column column) {
   switch (column) {
     case RM_COLUMN_NARROW:
@@ -411,6 +470,7 @@ uint8_t rm_text_column_setting(rm_text_column column) {
     case RM_COLUMN_WIDE:
       return 2;
   }
+
   return 0;
 }
 
@@ -419,13 +479,16 @@ uint8_t rm_text_column_setting(rm_text_column column) {
  * does on a reMarkable 2, so 0.85 admits that and nothing wider. */
 constexpr double RM_TEXT_SHARE_OF_SHEET = 0.85;
 
+/* The widest column that fits a sheet of this width with room to spare. */
 rm_text_column rm_text_column_widest_fitting(double sheet_width) {
   double usable = sheet_width * RM_TEXT_SHARE_OF_SHEET;
   rm_text_column widest = RM_COLUMN_NARROW;
   const rm_text_column all[] = {RM_COLUMN_NARROW, RM_COLUMN_MEDIUM,
                                 RM_COLUMN_WIDE};
+
   for (size_t i = 0; i < sizeof all / sizeof *all; i += 1) {
     if ((double)rm_text_column_width(all[i]) <= usable) widest = all[i];
   }
+
   return widest;
 }

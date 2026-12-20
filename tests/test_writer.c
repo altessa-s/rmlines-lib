@@ -16,14 +16,18 @@
 #include "rm_test.h"
 #include "rmlines/rmlines.h"
 
+/* The page author used by most drafts. */
 static const uint8_t AUTHOR[16] = {0x0a, 0x41, 0x8e, 0x1a, 0x11, 0x11,
                                    0x42, 0x22, 0x83, 0x33, 0x44, 0x44,
                                    0x55, 0x55, 0x66, 0x66};
 
+/* A second author, one byte away from AUTHOR. */
 static const uint8_t OTHER[16] = {0x0a, 0x41, 0x8e, 0x1a, 0x11, 0x11,
                                   0x42, 0x22, 0x83, 0x33, 0x44, 0x44,
                                   0x55, 0x55, 0x66, 0x77};
 
+/* An author with distinct bytes, used where the test follows the author through
+ * the file. */
 static const uint8_t NAMED[16] = {0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc,
                                   0x4d, 0xef, 0x80, 0x12, 0x34, 0x56,
                                   0x78, 0x9a, 0xbc, 0xde};
@@ -35,6 +39,8 @@ static rm_draft_stroke base_strokes[1];
 static rm_draft_mark base_marks[1];
 static uint8_t key[16];
 
+/* A draft of three paragraphs, a loose stroke and an anchored mark, built in
+ * static arrays. */
 static rm_page_draft sample_draft(void) {
   base_paragraphs[0] =
       (rm_draft_paragraph){.text = "Heading", .has_style = true, .style = 2};
@@ -59,6 +65,7 @@ static rm_page_draft sample_draft(void) {
                  .points = mark_points,
                  .point_count = 2},
   };
+
   for (size_t i = 0; i < 16; i += 1) key[i] = (uint8_t)i;
 
   rm_page_draft draft = {
@@ -80,34 +87,45 @@ static rm_page* round_trip(const rm_page_draft* draft) {
   uint8_t* bytes = nullptr;
   size_t size = 0;
   rm_error error;
+
   if (rm_write_page(draft, &bytes, &size, &error) != RM_OK) return nullptr;
+
   rm_page* page = nullptr;
   rm_status status = rm_parse_page(bytes, size, &page, &error);
   rm_bytes_free(bytes);
   return status == RM_OK ? page : nullptr;
 }
 
+/* Writing the sample draft and parsing it back gives its three paragraphs with
+ * their formats. */
 static void a_written_page_round_trips(void) {
   rm_page_draft draft = sample_draft();
   rm_page* page = round_trip(&draft);
   RM_CHECK(page != nullptr, "the page writes and reads back");
+
   if (page == nullptr) return;
+
   RM_CHECK(page->has_text, "it carries text");
   RM_CHECK_EQ_SIZE(page->text.paragraph_count, 3, "three paragraphs");
   size_t formatted = 0;
+
   for (size_t i = 0; i < page->text.paragraph_count; i += 1) {
     if (page->text.paragraphs[i].has_format) formatted += 1;
   }
+
   RM_CHECK_EQ_SIZE(formatted, 1, "one of them carries a style record");
   RM_CHECK_EQ_SIZE(page->stroke_count, 2, "the loose stroke and the mark");
   RM_CHECK_EQ_SIZE(page->skipped_blocks, 0, "and nothing was lost on the way");
   rm_page_free(page);
 }
 
+/* After a round trip the loose stroke still has no anchor and keeps its tool,
+ * colour and points, and the anchored mark keeps its anchor. */
 static void a_loose_stroke_stays_loose_and_a_mark_stays_anchored(void) {
   rm_page_draft draft = sample_draft();
   rm_page* page = round_trip(&draft);
   RM_CHECK(page != nullptr, "the page round-trips");
+
   if (page == nullptr || page->stroke_count != 2) return;
 
   const rm_stroke* loose = &page->strokes[0];
@@ -127,6 +145,8 @@ static void a_loose_stroke_stays_loose_and_a_mark_stays_anchored(void) {
   rm_page_free(page);
 }
 
+/* A draft image with a key, a file name, a position and a size is read back as
+ * one image with the same values. */
 static void images_survive_the_round_trip(void) {
   rm_page_draft draft = sample_draft();
   rm_draft_image image = {.file = "0a418e1a-1111-4222-8333-444455556666.png",
@@ -140,10 +160,12 @@ static void images_survive_the_round_trip(void) {
 
   rm_page* page = round_trip(&draft);
   RM_CHECK(page != nullptr && page->image_count == 1, "one image comes back");
+
   if (page == nullptr || page->image_count != 1) {
     rm_page_free(page);
     return;
   }
+
   RM_CHECK_EQ_STR(page->images[0].file.bytes, page->images[0].file.length,
                   "0a418e1a-1111-4222-8333-444455556666.png",
                   "with its file name");
@@ -179,13 +201,17 @@ static void an_image_only_page_has_no_text(void) {
 
   rm_page* page = round_trip(&draft);
   RM_CHECK(page != nullptr, "an image-only page round-trips");
+
   if (page == nullptr) return;
+
   RM_CHECK(!page->has_text, "and carries no text block");
   RM_CHECK_EQ_SIZE(page->image_count, 1, "one image");
   RM_CHECK_EQ_SIZE(page->stroke_count, 0, "and no strokes");
   rm_page_free(page);
 }
 
+/* An image anchored to the first character of paragraph 1 is read back with
+ * that anchor and its pen origin. */
 static void an_anchored_image_comes_back_fastened(void) {
   rm_page_draft draft = sample_draft();
   rm_draft_image image = {
@@ -204,10 +230,12 @@ static void an_anchored_image_comes_back_fastened(void) {
   rm_page* page = round_trip(&draft);
   RM_CHECK(page != nullptr && page->image_count == 1,
            "the anchored image comes back");
+
   if (page == nullptr || page->image_count != 1) {
     rm_page_free(page);
     return;
   }
+
   RM_CHECK(page->images[0].has_anchor, "fastened");
   RM_CHECK(page->images[0].anchor.paragraph == 1, "to its paragraph");
   RM_CHECK(page->images[0].anchor.has_origin_x &&
@@ -249,8 +277,11 @@ static void text_outside_ascii_round_trips(void) {
 
   rm_page* page = round_trip(&draft);
   RM_CHECK(page != nullptr, "the page round-trips");
+
   if (page == nullptr) return;
+
   RM_CHECK_EQ_SIZE(page->text.paragraph_count, 3, "three paragraphs");
+
   if (page->text.paragraph_count == 3) {
     RM_CHECK_EQ_STR(page->text.paragraphs[0].text.bytes,
                     page->text.paragraphs[0].text.length, "Grüße, Welt",
@@ -262,6 +293,7 @@ static void text_outside_ascii_round_trips(void) {
                     page->text.paragraphs[2].text.length, "絵文字 🖋 emoji",
                     "CJK and an emoji");
   }
+
   RM_CHECK_EQ_SIZE(page->skipped_blocks, 0, "nothing was lost");
   RM_CHECK(page->stroke_count == 2 && page->strokes[1].has_anchor &&
                page->strokes[1].anchor.paragraph == 2,
@@ -295,7 +327,9 @@ static void the_sentinels_always_resolve(void) {
   rm_page* page = round_trip(&draft);
   RM_CHECK(page != nullptr,
            "a page with no paragraphs still takes anchored ink");
+
   if (page == nullptr) return;
+
   RM_CHECK_EQ_SIZE(page->stroke_count, 3, "one loose stroke and the two marks");
   rm_page_free(page);
 }
@@ -331,6 +365,7 @@ static void the_end_sentinel_lands_on_the_last_typed_line(void) {
 
   rm_page* page = round_trip(&draft);
   RM_CHECK(page != nullptr && page->stroke_count == 2, "both marks come back");
+
   if (page != nullptr && page->stroke_count == 2) {
     RM_CHECK(page->strokes[0].anchor.paragraph == 0 &&
                  page->strokes[0].anchor.offset == 0,
@@ -343,6 +378,7 @@ static void the_end_sentinel_lands_on_the_last_typed_line(void) {
              "after the text is one past the end of the last line (got %d/%d)",
              page->strokes[1].anchor.paragraph, page->strokes[1].anchor.offset);
   }
+
   rm_page_free(page);
 
   /* Text ending with newlines leaves empty paragraphs behind it. "After the
@@ -357,12 +393,14 @@ static void the_end_sentinel_lands_on_the_last_typed_line(void) {
 
   page = round_trip(&draft);
   RM_CHECK(page != nullptr && page->stroke_count == 1, "the mark comes back");
+
   if (page != nullptr && page->stroke_count == 1) {
     RM_CHECK(page->strokes[0].anchor.paragraph == 1 &&
                  page->strokes[0].anchor.offset == 1,
              "where the last Return stands (got %d/%d)",
              page->strokes[0].anchor.paragraph, page->strokes[0].anchor.offset);
   }
+
   rm_page_free(page);
 }
 
@@ -381,6 +419,7 @@ static void the_end_sentinel_on_empty_paragraphs_goes_to_the_bottom(void) {
                         .pen_origin = 0,
                         .stroke = stroke};
   rm_draft_paragraph empty[20];
+
   for (size_t i = 0; i < 20; i += 1)
     empty[i] = (rm_draft_paragraph){.text = ""};
 
@@ -394,12 +433,14 @@ static void the_end_sentinel_on_empty_paragraphs_goes_to_the_bottom(void) {
 
   rm_page* page = round_trip(&draft);
   RM_CHECK(page != nullptr && page->stroke_count == 1, "the mark comes back");
+
   if (page != nullptr && page->stroke_count == 1) {
     RM_CHECK(page->strokes[0].anchor.paragraph == 18 &&
                  page->strokes[0].anchor.offset == 1,
              "under the last Return (got %d/%d)",
              page->strokes[0].anchor.paragraph, page->strokes[0].anchor.offset);
   }
+
   rm_page_free(page);
 }
 
@@ -429,6 +470,7 @@ static void the_end_sentinel_on_no_text_stays_at_the_start(void) {
     rm_page* page = round_trip(&draft);
     RM_CHECK(page != nullptr && page->stroke_count == 1,
              "the mark comes back (%zu)", paragraphs);
+
     if (page != nullptr && page->stroke_count == 1) {
       RM_CHECK(page->strokes[0].anchor.paragraph == 0 &&
                    page->strokes[0].anchor.offset == 0,
@@ -436,6 +478,7 @@ static void the_end_sentinel_on_no_text_stays_at_the_start(void) {
                page->strokes[0].anchor.paragraph,
                page->strokes[0].anchor.offset);
     }
+
     rm_page_free(page);
   }
 }
@@ -501,10 +544,12 @@ static void counters_that_would_collide_are_refused(void) {
 
   constexpr size_t mark_limit = 12500;
   rm_draft_mark* marks = calloc(mark_limit + 1u, sizeof *marks);
+
   for (size_t i = 0; i <= mark_limit; i += 1) {
     marks[i] = (rm_draft_mark){.anchor = {.kind = RM_ANCHOR_BEFORE_TEXT},
                                .stroke = stroke};
   }
+
   rm_page_draft too_many_marks = sample_draft();
   too_many_marks.marks = marks;
   too_many_marks.mark_count = mark_limit + 1u;
@@ -519,7 +564,9 @@ static void counters_that_would_collide_are_refused(void) {
 
   constexpr size_t stroke_limit = 100000;
   rm_draft_stroke* strokes = calloc(stroke_limit + 1u, sizeof *strokes);
+
   for (size_t i = 0; i <= stroke_limit; i += 1) strokes[i] = stroke;
+
   rm_page_draft too_many_strokes = sample_draft();
   too_many_strokes.strokes = strokes;
   too_many_strokes.stroke_count = stroke_limit + 1u;
@@ -549,10 +596,12 @@ static void counters_that_would_collide_are_refused(void) {
   /* Over two limits at once, the characters are named first — the order the
    * writer checks in. */
   marks = calloc(mark_limit + 1u, sizeof *marks);
+
   for (size_t i = 0; i <= mark_limit; i += 1) {
     marks[i] = (rm_draft_mark){.anchor = {.kind = RM_ANCHOR_BEFORE_TEXT},
                                .stroke = stroke};
   }
+
   too_much_text.marks = marks;
   too_much_text.mark_count = mark_limit + 1u;
   RM_CHECK(rm_write_page(&too_much_text, &bytes, &size, &error) ==
@@ -590,6 +639,7 @@ static void ill_formed_text_is_written_as_replacement_characters(void) {
   rm_page* page = round_trip(&draft);
   RM_CHECK(page != nullptr && page->has_text && page->text.paragraph_count == 2,
            "the text comes back");
+
   if (page != nullptr && page->has_text && page->text.paragraph_count == 2) {
     RM_CHECK_EQ_STR(page->text.paragraphs[0].text.bytes,
                     page->text.paragraphs[0].text.length,
@@ -597,13 +647,16 @@ static void ill_formed_text_is_written_as_replacement_characters(void) {
                     "b",
                     "the stray byte one U+FFFD");
   }
+
   RM_CHECK(page != nullptr && page->stroke_count == 1, "the mark comes back");
+
   if (page != nullptr && page->stroke_count == 1) {
     RM_CHECK(page->strokes[0].anchor.paragraph == 1 &&
                  page->strokes[0].anchor.offset == 1,
              "on the first letter of the second paragraph (got %d/%d)",
              page->strokes[0].anchor.paragraph, page->strokes[0].anchor.offset);
   }
+
   rm_page_free(page);
 }
 
@@ -627,23 +680,29 @@ static void a_stroke_made_with_defaults_has_the_default_ones(void) {
   draft.mark_count = 0;
   rm_page* page = round_trip(&draft);
   RM_CHECK(page != nullptr && page->stroke_count == 1, "the stroke comes back");
+
   if (page != nullptr && page->stroke_count == 1) {
     RM_CHECK(page->strokes[0].thickness_scale == 2, "with thickness 2 (%g)",
              page->strokes[0].thickness_scale);
   }
+
   rm_page_free(page);
 }
 
+/* True when both drafts write successfully and produce identical bytes. */
 static bool writes_the_same_bytes(const rm_page_draft* a,
                                   const rm_page_draft* b) {
   uint8_t *first = nullptr, *second = nullptr;
   size_t first_size = 0, second_size = 0;
   rm_error error;
+
   if (rm_write_page(a, &first, &first_size, &error) != RM_OK) return false;
+
   if (rm_write_page(b, &second, &second_size, &error) != RM_OK) {
     rm_bytes_free(first);
     return false;
   }
+
   bool same =
       first_size == second_size && memcmp(first, second, first_size) == 0;
   rm_bytes_free(first);
@@ -684,6 +743,8 @@ static void the_writer_is_deterministic(void) {
            "a different author writes a different page");
 }
 
+/* A named marks author is written deterministically and changes the bytes
+ * compared with the default author of the same draft. */
 static void an_explicit_marks_author_is_used(void) {
   rm_draft_paragraph faced_text[] = {{.text = "Bold", .bold = true}};
   rm_page_draft faced = sample_draft();
@@ -722,7 +783,9 @@ static void a_template_can_be_stamped_on_a_parsed_page(void) {
   rm_page_draft draft = sample_draft();
   rm_page* page = round_trip(&draft);
   RM_CHECK(page != nullptr, "the page round-trips");
+
   if (page == nullptr) return;
+
   RM_CHECK(!page->has_template_name, "a parsed page names no template");
   RM_CHECK(rm_page_set_template(page, "Grid") == RM_OK, "and takes one");
   RM_CHECK_EQ_STR(page->template_name.bytes, page->template_name.length, "Grid",
@@ -743,6 +806,7 @@ static void several_images_keep_their_own_names(void) {
   rm_draft_image images[4];
   static const char* const names[4] = {"first.png", "second.png", "third.png",
                                        "fourth.png"};
+
   for (size_t i = 0; i < 4; i += 1) {
     images[i] = (rm_draft_image){.file = names[i],
                                  .x = (float)(-50 + 10 * (int)i),
@@ -752,18 +816,23 @@ static void several_images_keep_their_own_names(void) {
     memcpy(images[i].key, key, 16);
     images[i].key[15] = (uint8_t)(0xE0u + i);
   }
+
   draft.images = images;
   draft.image_count = 4;
 
   rm_page* page = round_trip(&draft);
   RM_CHECK(page != nullptr, "the page round-trips");
+
   if (page == nullptr) return;
+
   RM_CHECK_EQ_SIZE(page->image_count, 4, "all four images come back");
   size_t matched = page->image_count < 4 ? page->image_count : 4;
+
   for (size_t i = 0; i < matched; i += 1) {
     RM_CHECK_EQ_STR(page->images[i].file.bytes, page->images[i].file.length,
                     names[i], "image %zu keeps its own name", i);
   }
+
   rm_page_free(page);
 }
 
@@ -782,6 +851,7 @@ static void a_count_without_its_items_is_refused(void) {
       {"marks", 0, 0, 2, 0},
       {"images", 0, 0, 0, 2},
   };
+
   for (size_t i = 0; i < sizeof cases / sizeof *cases; i += 1) {
     rm_page_draft draft = {
         .author = {1}, .sheet = {1404, 1872, 1404, 1872}, .column = {936, 1}};
@@ -825,38 +895,49 @@ static void a_nan_origin_is_left_unset(void) {
   rm_error error;
   RM_CHECK(rm_write_page(&draft, &bytes, &size, &error) == RM_OK,
            "the page is written");
+
   if (bytes == nullptr) return;
 
   /* Tag 2 as a byte4 (0x24) followed by the float32 of -464, the pen origin
    * the sample's mark carries. */
   static const uint8_t origin[] = {0x24, 0x00, 0x00, 0xE8, 0xC3};
   size_t at = SIZE_MAX;
+
   for (size_t i = 0; i + sizeof origin <= size; i += 1) {
     if (memcmp(bytes + i, origin, sizeof origin) == 0) {
       at = i;
       break;
     }
   }
+
   RM_CHECK(at != SIZE_MAX, "the stamped origin is found");
+
   if (at != SIZE_MAX) {
     static const uint8_t nan32[] = {0x00, 0x00, 0xC0, 0x7F};
     memcpy(bytes + at + 1, nan32, sizeof nan32);
     rm_page* page = nullptr;
     RM_CHECK(rm_parse_page(bytes, size, &page, &error) == RM_OK,
              "the page parses");
+
     if (page != nullptr) {
       RM_CHECK_EQ_SIZE(page->stroke_count, 2, "both strokes are drawn");
+
       if (page->stroke_count == 2) {
         RM_CHECK(page->strokes[1].has_anchor, "the mark keeps its anchor");
         RM_CHECK(!page->strokes[1].anchor.has_origin_x,
                  "and loses only the horizontal");
       }
+
       rm_page_free(page);
     }
   }
+
   rm_bytes_free(bytes);
 }
 
+/* A loose or anchored stroke with a null points array and a nonzero count is
+ * refused, the error names the array and the outputs stay untouched; a null
+ * array with zero points is valid. */
 static void missing_point_arrays_are_refused(void) {
   for (unsigned anchored = 0; anchored < 2; anchored += 1) {
     rm_draft_stroke stroke = {.tool = RM_TOOL_FINELINER_2,
@@ -867,6 +948,7 @@ static void missing_point_arrays_are_refused(void) {
                           .stroke = stroke};
     rm_page_draft draft = {
         .author = {1}, .sheet = {1404, 1872, 1404, 1872}, .column = {936, 1}};
+
     if (anchored) {
       draft.marks = &mark;
       draft.mark_count = 1;
@@ -874,6 +956,7 @@ static void missing_point_arrays_are_refused(void) {
       draft.strokes = &stroke;
       draft.stroke_count = 1;
     }
+
     uint8_t* bytes = nullptr;
     size_t size = 123;
     rm_error error;
@@ -897,6 +980,9 @@ static void missing_point_arrays_are_refused(void) {
   }
 }
 
+/* Embedded newlines, non-finite numbers, unknown tools or colours, empty or
+ * duplicate image names and non-positive widths are each refused with
+ * RM_ERR_INVALID_ARGUMENT, while a carriage return round-trips. */
 static void invalid_writer_inputs_are_refused(void) {
   uint8_t* bytes = nullptr;
   size_t size = 0;
@@ -919,11 +1005,13 @@ static void invalid_writer_inputs_are_refused(void) {
   rm_page* cr_page = round_trip(&d1);
   RM_CHECK(cr_page && cr_page->text.paragraph_count == 1,
            "carriage return stays in one paragraph");
+
   if (cr_page && cr_page->text.paragraph_count == 1) {
     rm_str text = cr_page->text.paragraphs[0].text;
     RM_CHECK_EQ_STR(text.bytes, text.length, bad_cr[0].text,
                     "carriage return round-trips");
   }
+
   rm_page_free(cr_page);
 
   /* Non-finite floats in stroke/point/image/sheet/column/mark are refused. */
@@ -1034,27 +1122,38 @@ static void invalid_writer_inputs_are_refused(void) {
   bytes = nullptr;
 }
 
+/* Finds the first block of the given type and points out_body at its body;
+ * false when there is none. */
 static bool find_block_payload(const uint8_t* bytes, size_t size, uint8_t type,
                                rm_reader* out_body) {
   rm_reader r;
   rm_reader_init(&r, bytes, size);
   r.offset = RM_HEADER_LENGTH;
+
   while (rm_reader_remaining(&r) >= 8) {
     rm_block_header hdr;
+
     if (rm_read_block_header(&r, &hdr) != RM_OK) return false;
+
     if (hdr.type == type) {
       rm_reader body = r;
       body.size = hdr.end;
       *out_body = body;
       return true;
     }
+
     r.offset = hdr.end;
   }
+
   return false;
 }
 
+/* A freshly written highlighter stroke carries the exact tail bytes for its
+ * palette index, and with an explicit ARGB colour it carries the explicit
+ * colour rather than the derived one. */
 static void fresh_stroke_tail_matches_its_colour(void) {
   rm_draft_point point = rm_draft_point_make(0, 0);
+
   for (unsigned explicit_colour = 0; explicit_colour <= 1; ++explicit_colour) {
     rm_draft_stroke stroke = rm_draft_stroke_make(
         RM_TOOL_HIGHLIGHTER_2,
@@ -1062,6 +1161,7 @@ static void fresh_stroke_tail_matches_its_colour(void) {
     stroke.thickness = 1.0;
 
     rm_buf tail = {0};
+
     if (explicit_colour) {
       stroke.has_argb = true;
       stroke.argb = 0xFFBEEAFEu;
@@ -1086,12 +1186,14 @@ static void fresh_stroke_tail_matches_its_colour(void) {
         rm_expect_tag(&body, 6, RM_TAG_LENGTH4) == RM_OK &&
         rm_read_subblock(&body, &value) == RM_OK &&
         rm_read_u8(&value, &kind) == RM_OK && kind == RM_VALUE_LINE_ITEM;
+
     for (uint32_t i = 1; found && i <= 5; ++i) {
       uint32_t tag;
       uint8_t type;
       found = rm_read_tag(&value, &tag, &type) == RM_OK && tag == i &&
               rmi_skip_tagged_value(&value, type, nullptr) == RM_OK;
     }
+
     RM_CHECK(found && rm_reader_remaining(&value) == tail.count &&
                  (!tail.count || memcmp(value.data + value.offset, tail.bytes,
                                         tail.count) == 0),
@@ -1103,6 +1205,10 @@ static void fresh_stroke_tail_matches_its_colour(void) {
   }
 }
 
+/* Seven groups of writer edge cases: zero column widths, the loose stroke
+ * limit, a mix of too many marks and missing points, nil and marks authors, the
+ * tool-aware palette with ARGB and thickness, sheet size and repaired image
+ * keys, and lowered block limits. */
 static void a4_writer_columns_authors_limits_and_palette_contracts(void) {
   /* 1) Column width +0.0f / -0.0f vs invalid width and setting (R7-2, R82,
    * R105, R109, R114, R122, R130, R132). */
@@ -1943,6 +2049,8 @@ static void a4_writer_columns_authors_limits_and_palette_contracts(void) {
   }
 }
 
+/* Setting a template name that contains an ill-formed byte stores it with
+ * U+FFFD in its place. */
 static void template_repairs_ill_formed_utf8(void) {
   rm_page_draft draft = {.author = {1},
                          .sheet = {1404, 1872, 1404, 1872},
@@ -1961,6 +2069,8 @@ static void template_repairs_ill_formed_utf8(void) {
   rm_page_free(page);
 }
 
+/* A mark anchored to the first character of an empty last paragraph round-trips
+ * and resolves to paragraph 1, offset 0. */
 static void anchored_mark_on_empty_last_paragraph_survives_round_trip(void) {
   rm_draft_paragraph paras[] = {{.text = "Hello"}, {.text = ""}};
   rm_draft_point pt = rm_draft_point_make(0, 0);
@@ -1978,6 +2088,7 @@ static void anchored_mark_on_empty_last_paragraph_survives_round_trip(void) {
   memcpy(draft.author, AUTHOR, 16);
   rm_page* page = round_trip(&draft);
   RM_CHECK(page != nullptr && page->stroke_count == 1, "mark round-trips");
+
   if (page && page->stroke_count == 1) {
     RM_CHECK(page->strokes[0].has_anchor &&
                  page->strokes[0].anchor.paragraph == 1 &&
@@ -1987,9 +2098,11 @@ static void anchored_mark_on_empty_last_paragraph_survives_round_trip(void) {
              page->strokes[0].has_anchor, page->strokes[0].anchor.paragraph,
              page->strokes[0].anchor.offset);
   }
+
   rm_page_free(page);
 }
 
+/* Run every test of this file. */
 int main(void) {
   missing_point_arrays_are_refused();
   a_written_page_round_trips();

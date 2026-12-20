@@ -56,11 +56,13 @@ static int rm_test_checks = 0;
     }                                                                   \
   } while (0)
 
+/* Prints the result of the suite and returns the exit code. */
 [[maybe_unused]] static int rm_test_report(const char* suite) {
   if (rm_test_failures == 0) {
     printf("%s: %d checks, all passed\n", suite, rm_test_checks);
     return 0;
   }
+
   printf("%s: %d checks, %d FAILED\n", suite, rm_test_checks, rm_test_failures);
   return 1;
 }
@@ -71,28 +73,37 @@ static int rm_test_checks = 0;
 [[maybe_unused]] static unsigned char* rm_test_read_file(const char* path,
                                                          size_t* out_size) {
   FILE* file = fopen(path, "rb");
+
   if (file == NULL) return NULL;
+
   if (fseek(file, 0, SEEK_END) != 0) {
     fclose(file);
     return NULL;
   }
+
   long size = ftell(file);
+
   if (size < 0) {
     fclose(file);
     return NULL;
   }
+
   rewind(file);
   unsigned char* bytes = malloc((size_t)size + 1u);
+
   if (bytes == NULL) {
     fclose(file);
     return NULL;
   }
+
   size_t read = fread(bytes, 1, (size_t)size, file);
   fclose(file);
+
   if (read != (size_t)size) {
     free(bytes);
     return NULL;
   }
+
   *out_size = read;
   return bytes;
 }
@@ -101,6 +112,7 @@ static int rm_test_checks = 0;
 #define RM_FIXTURE_DIR "tests/fixtures"
 #endif
 
+/* Writes the path of a v6 sample fixture into out. */
 [[maybe_unused]] static void rm_test_fixture_path(char* out, size_t size,
                                                   const char* name) {
   snprintf(out, size, "%s/v6-samples/%s", RM_FIXTURE_DIR, name);

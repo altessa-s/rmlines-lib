@@ -26,8 +26,10 @@
 #ifdef RMLINES_TESTING
 static _Thread_local size_t rm_test_scene_reads = 0;
 
+/* Reset the count of scene block reads. */
 void rm_test_reset_scene_block_reads(void) { rm_test_scene_reads = 0; }
 
+/* Return how many scene blocks have been read since the reset. */
 size_t rm_test_scene_block_reads(void) { return rm_test_scene_reads; }
 #endif
 
@@ -88,10 +90,13 @@ constexpr uint64_t ANCHOR_END_SENTINEL = 0xFFFF'FFFF'FFFFu;
  * here. Sequence blocks also share the preamble that names the item's
  * neighbours. */
 typedef struct rmi_block_spec {
+  /* The newest block version this reader understands. */
   uint8_t supported_version;
+  /* Whether the block is a sequence of items with a shared preamble. */
   bool is_sequence;
 } rmi_block_spec;
 
+/* The spec of every block type, indexed by the block type. */
 static const rmi_block_spec BLOCK_SPECS[] = {
     [RM_BLOCK_MIGRATION_INFO] = {1, false},
     [RM_BLOCK_SCENE_TREE] = {1, false},
@@ -109,13 +114,17 @@ static const rmi_block_spec BLOCK_SPECS[] = {
     [RM_BLOCK_IMAGE_ITEM] = {2, true},
 };
 
+/* Return the newest version of the block type this reader understands. */
 uint8_t rmi_block_supported_version(uint8_t block_type) {
   if (block_type >= sizeof BLOCK_SPECS / sizeof *BLOCK_SPECS) return 0;
+
   return BLOCK_SPECS[block_type].supported_version;
 }
 
+/* Return whether the block type holds a sequence of items. */
 bool rmi_block_is_sequence(uint8_t block_type) {
   if (block_type >= sizeof BLOCK_SPECS / sizeof *BLOCK_SPECS) return false;
+
   return BLOCK_SPECS[block_type].is_sequence;
 }
 
@@ -136,6 +145,7 @@ static void ctx_note_failure(rmi_scene* ctx, rm_status status) {
                rm_status_string(status));
     }
   }
+
   ctx->detail[0] = '\0';
 }
 
@@ -144,6 +154,8 @@ static void ctx_note_failure(rmi_scene* ctx, rm_status status) {
 static rm_status malformed(rmi_scene* ctx, const char* format, ...)
     RM_PRINTF(2, 3);
 
+/* Record a malformed-block message on the scene and return
+ * RM_ERR_MALFORMED_PAGE. */
 static rm_status malformed(rmi_scene* ctx, const char* format, ...) {
   va_list arguments;
   va_start(arguments, format);
@@ -217,6 +229,7 @@ static rm_status parse_point(rm_reader* reader, uint8_t version,
      * scaling, because a finite float near the top overflows by it. */
     float scaled_width = width * 4.0f;
     float scaled_pressure = pressure * 255.0f;
+
     if (!isfinite(scaled_width) || !isfinite(scaled_pressure))
       return RM_ERR_MALFORMED_PAGE;
 
@@ -307,14 +320,18 @@ static rm_status parse_line_item(rmi_scene* ctx, rm_reader* reader,
   if (!rm_match_tag(reader, 6, RM_TAG_LENGTH4)) return RM_OK;
 
   rm_reader value;
+
   if (rm_read_subblock(reader, &value) != RM_OK) {
     return malformed(ctx, "a line item's value runs past its block");
   }
+
   if (preamble.deleted != 0) return RM_OK;
+
   reader = &value;
 
   uint8_t item_type;
   RM_TRY(rm_read_u8(reader, &item_type));
+
   if (item_type != RM_VALUE_LINE_ITEM) return RM_ERR_MALFORMED_PAGE;
 
   uint32_t tool_id, color_id;
@@ -331,14 +348,17 @@ static rm_status parse_line_item(rmi_scene* ctx, rm_reader* reader,
    * stroke to whatever draws it, and a NaN here reaches `rmdump` as
    * `thickness: nan`, which no JSON reader takes. */
   if (!isfinite(thickness_scale)) return RM_ERR_MALFORMED_PAGE;
+
   RM_TRY(rm_expect_tag(reader, 4, RM_TAG_BYTE4));
   RM_TRY(rm_read_f32(reader, &ignored_f32));
 
   if (!rm_match_tag(reader, 5, RM_TAG_LENGTH4)) return RM_ERR_MALFORMED_PAGE;
+
   uint32_t points_length;
   RM_TRY(rm_read_u32(reader, &points_length));
   size_t size;
   RM_TRY(point_size(point_version, &size));
+
   if (points_length % size != 0) return RM_ERR_MALFORMED_PAGE;
 
   /* The points have to lie inside the value they are declared in. The
@@ -350,9 +370,12 @@ static rm_status parse_line_item(rmi_scene* ctx, rm_reader* reader,
 
   size_t count = points_length / size;
   rm_stroke_point* points = nullptr;
+
   if (count != 0) {
     points = rm_alloc_stroke_points(ctx->arena, count);
+
     if (points == nullptr) return RM_ERR_OUT_OF_MEMORY;
+
     for (size_t i = 0; i < count; i += 1) {
       RM_TRY(parse_point(reader, point_version, &points[i]));
     }
@@ -365,10 +388,12 @@ static rm_status parse_line_item(rmi_scene* ctx, rm_reader* reader,
   uint32_t argb = 0;
   bool has_source = false;
   rm_crdt_id source = RM_CRDT_NONE;
+
   while (rm_reader_remaining(reader) > 0) {
     size_t saved = reader->offset;
     uint32_t tag;
     uint8_t type;
+
     if (rm_read_tag(reader, &tag, &type) != RM_OK) {
       reader->offset = saved;
       break;
@@ -381,6 +406,7 @@ static rm_status parse_line_item(rmi_scene* ctx, rm_reader* reader,
         reader->offset = saved;
         break;
       }
+
     } else if (tag == 9 && type == RM_TAG_ID) {
       /* Tag 9 names the stroke an eraser cut this one from. On shader strokes
        * it tells pieces of one stroke from strokes that merely cross. Read
@@ -391,6 +417,7 @@ static rm_status parse_line_item(rmi_scene* ctx, rm_reader* reader,
         reader->offset = saved;
         break;
       }
+
     } else if (rmi_skip_tagged_value(reader, type, nullptr) != RM_OK) {
       /* Leave an unreadable tail inside this value. The outer reader already
        * stands at its end. */
@@ -448,6 +475,7 @@ static rm_status parse_scene_tree(rm_reader* reader, rmi_tree_event* out) {
   RM_TRY(rm_read_u8(reader, &flag));
   bool in_tree = flag != 0;
   bool names = !rm_crdt_equal(target, RM_CRDT_NONE);
+
   *out = (rmi_tree_event){.node = names ? target : record, .in_tree = in_tree};
   if (in_tree && rm_match_tag(reader, 4, RM_TAG_LENGTH4)) {
     rm_reader place;
@@ -455,6 +483,7 @@ static rm_status parse_scene_tree(rm_reader* reader, rmi_tree_event* out) {
     RM_TRY(rm_read_crdt(&place, 1, &out->parent));
     out->has_parent = true;
   }
+
   return RM_OK;
 }
 
@@ -475,20 +504,27 @@ static rm_status parse_group_item(rmi_scene* ctx, rm_reader* reader,
   if (!rm_match_tag(reader, 6, RM_TAG_LENGTH4)) return RM_OK;
 
   rm_reader value;
+
   if (rm_read_subblock(reader, &value) != RM_OK) {
     return malformed(ctx, "a group item's value runs past its block");
   }
+
   if (preamble.deleted != 0) return RM_OK;
+
   uint8_t value_type;
   RM_TRY(rm_read_u8(&value, &value_type));
+
   if (value_type != RM_VALUE_GROUP_ITEM) {
     return malformed(ctx, "a group item's value is of type %u, not a group",
                      (unsigned)value_type);
   }
+
   rm_crdt_id node;
+
   if (rm_read_crdt(&value, 2, &node) != RM_OK) {
     return malformed(ctx, "a group item names no node");
   }
+
   out->kind = ITEM_GROUP;
   out->group = node;
   return RM_OK;
@@ -515,14 +551,17 @@ rm_status rmi_parse_tree_node(rm_reader* reader, size_t end,
     size_t saved = reader->offset;
     uint32_t index;
     uint8_t type;
+
     if (rm_read_tag(reader, &index, &type) != RM_OK) {
       reader->offset = saved;
       return RM_OK;
     }
+
     switch (type) {
       case RM_TAG_LENGTH4: {
         size_t length_at = reader->offset;
         uint32_t length;
+
         if (rm_read_u32(reader, &length) != RM_OK) {
           reader->offset = saved;
           return RM_OK;
@@ -531,30 +570,36 @@ rm_status rmi_parse_tree_node(rm_reader* reader, size_t end,
         /* A field that runs past the block ends the node where it stands:
          * what was read before it is still the node's. */
         size_t sub_end;
+
         if (!rm_fits_within(reader, length, end, &sub_end)) {
           reader->offset = saved;
           return RM_OK;
         }
+
         rm_reader field = *reader;
         field.size = sub_end;
         reader->offset = sub_end;
         rm_reader* outer = reader;
         reader = &field;
+
         if (index == TAG_ANCHOR) {
           rm_crdt_id stamp = RM_CRDT_NONE;
           bool stamp_ok = !rm_match_tag(reader, 1, RM_TAG_ID) ||
                           rm_read_bare_crdt(reader, &stamp) == RM_OK;
 
           rm_crdt_id anchor;
+
           if (stamp_ok && rm_read_crdt(reader, 2, &anchor) == RM_OK &&
               !rm_stamp_newer(out->target_stamp, stamp)) {
             out->target_stamp = stamp;
             out->has_anchor = true;
             out->anchor = anchor;
+
             if (location)
               *location = (rm_anchor_field){out->id,   stamp,          anchor,
                                             length_at, reader->offset, sub_end};
           }
+
         } else if (index == TAG_ANCHOR_ORIGIN) {
           /* The stamped spelling: a last-write-wins record — the timestamp,
            * then the value. This is what the tablet writes, for this field
@@ -576,6 +621,7 @@ rm_status rmi_parse_tree_node(rm_reader* reader, size_t end,
             out->has_origin_x = true;
             out->origin_x = (double)value;
           }
+
         } else if (index == TAG_VISIBILITY) {
           /* The timestamp of the last write and then the flag. The timestamp
            * is kept: of two edits of one node's visibility, the newer wins. A
@@ -589,6 +635,7 @@ rm_status rmi_parse_tree_node(rm_reader* reader, size_t end,
            * layer. */
           if (stamp_ok && rm_match_tag(reader, 2, RM_TAG_BYTE1)) {
             uint8_t flag;
+
             if (rm_read_u8(reader, &flag) == RM_OK &&
                 !rm_stamp_newer(out->visibility_stamp, stamp)) {
               out->has_visible = true;
@@ -596,18 +643,22 @@ rm_status rmi_parse_tree_node(rm_reader* reader, size_t end,
               out->visible = flag != 0;
             }
           }
+
         } else if (index == TAG_NODE_NAME && name_arena != nullptr) {
           rm_crdt_id stamp = RM_CRDT_NONE;
 
           if (rm_read_crdt(reader, 1, &stamp) == RM_OK &&
               rm_match_tag(reader, 2, RM_TAG_LENGTH4)) {
             rm_reader str_sub;
+
             if (rm_read_subblock(reader, &str_sub) == RM_OK &&
                 !rm_stamp_newer(out->name_stamp, stamp)) {
               rm_str s = {0};
               rm_status sstatus =
                   rm_read_string(&str_sub, str_sub.size, name_arena, &s);
+
               if (sstatus == RM_ERR_OUT_OF_MEMORY) return RM_ERR_OUT_OF_MEMORY;
+
               if (sstatus == RM_OK) {
                 out->has_name = true;
                 out->name_stamp = stamp;
@@ -623,6 +674,7 @@ rm_status rmi_parse_tree_node(rm_reader* reader, size_t end,
       case RM_TAG_BYTE4: {
         if (index == TAG_ANCHOR_ORIGIN) {
           float value;
+
           if (rm_read_f32(reader, &value) != RM_OK) {
             reader->offset = saved;
             return RM_OK;
@@ -633,13 +685,16 @@ rm_status rmi_parse_tree_node(rm_reader* reader, size_t end,
             out->has_origin_x = true;
             out->origin_x = (double)value;
           }
+
         } else {
           uint32_t ignored;
+
           if (rm_read_u32(reader, &ignored) != RM_OK) {
             reader->offset = saved;
             return RM_OK;
           }
         }
+
         break;
       }
       case RM_TAG_BYTE8: {
@@ -649,6 +704,7 @@ rm_status rmi_parse_tree_node(rm_reader* reader, size_t end,
           reader->offset = saved;
           return RM_OK;
         }
+
         break;
       }
       case RM_TAG_BYTE1: {
@@ -658,14 +714,17 @@ rm_status rmi_parse_tree_node(rm_reader* reader, size_t end,
           reader->offset = saved;
           return RM_OK;
         }
+
         break;
       }
       case RM_TAG_ID: {
         rm_crdt_id ignored;
+
         if (rm_read_bare_crdt(reader, &ignored) != RM_OK) {
           reader->offset = saved;
           return RM_OK;
         }
+
         break;
       }
       default:
@@ -676,6 +735,7 @@ rm_status rmi_parse_tree_node(rm_reader* reader, size_t end,
         return RM_OK;
     }
   }
+
   return RM_OK;
 }
 
@@ -705,24 +765,31 @@ static void parse_scene_info(rmi_scene* ctx, rm_reader* reader, size_t end) {
   while (reader->offset < end) {
     uint32_t index;
     uint8_t type;
+
     if (rm_read_tag(reader, &index, &type) != RM_OK) break;
+
     rm_reader field = {0};
+
     if (rmi_skip_tagged_value(reader, type, &field) != RM_OK) break;
     if (type != RM_TAG_LENGTH4) continue;
+
     size_t length = rm_reader_remaining(&field);
     rm_reader* outer = reader;
     reader = &field;
 
     if (index == TAG_PAPER_SIZE && length >= 8) {
       uint32_t width, height;
+
       if (rm_read_u32(reader, &width) == RM_OK &&
           rm_read_u32(reader, &height) == RM_OK && width > 0 && height > 0) {
         paper = (rm_size){.width = (double)width, .height = (double)height};
         has_paper = true;
       }
+
     } else if (index == TAG_CANVAS_SIZE || index == TAG_STAMPED_SHEET_SIZE) {
       rm_crdt_id stamp = RM_CRDT_NONE;
       rm_reader dimensions = *reader;
+
       if (index == TAG_STAMPED_SHEET_SIZE &&
           (rm_read_crdt(reader, 1, &stamp) != RM_OK ||
            !rm_match_tag(reader, 2, RM_TAG_LENGTH4) ||
@@ -732,11 +799,13 @@ static void parse_scene_info(rmi_scene* ctx, rm_reader* reader, size_t end) {
       }
 
       double width, height;
+
       if (rm_read_f64(&dimensions, &width) == RM_OK &&
           rm_read_f64(&dimensions, &height) == RM_OK && isfinite(width) &&
           isfinite(height) && width > 0 && height > 0) {
         canvas = (rm_size){.width = width, .height = height};
         has_canvas = true;
+
         if (index == TAG_STAMPED_SHEET_SIZE &&
             !rm_stamp_newer(ctx->sheet_stamp, stamp)) {
           ctx->has_stamped_sheet = ctx->has_paper_size = true;
@@ -744,6 +813,7 @@ static void parse_scene_info(rmi_scene* ctx, rm_reader* reader, size_t end) {
           ctx->paper_size = canvas;
         }
       }
+
     } else if (index == TAG_BACKGROUND_VISIBLE ||
                index == TAG_ROOT_DOCUMENT_VISIBLE) {
       /* The timestamp of the last write, then the flag — the same shape as a
@@ -755,6 +825,7 @@ static void parse_scene_info(rmi_scene* ctx, rm_reader* reader, size_t end) {
                                  ? &ctx->background_stamp
                                  : &ctx->document_stamp;
       uint8_t flag;
+
       if (rm_match_tag(reader, 2, RM_TAG_BYTE1) &&
           rm_read_u8(reader, &flag) == RM_OK &&
           !rm_stamp_newer(*previous, stamp)) {
@@ -770,6 +841,7 @@ static void parse_scene_info(rmi_scene* ctx, rm_reader* reader, size_t end) {
   }
 
   if (ctx->has_stamped_sheet) return;
+
   if (has_canvas) {
     ctx->paper_size = canvas;
     ctx->has_paper_size = true;
@@ -792,8 +864,11 @@ static void parse_scene_info(rmi_scene* ctx, rm_reader* reader, size_t end) {
 static void skip_optional_tail(rm_reader* reader, uint32_t index,
                                uint8_t type) {
   size_t saved = reader->offset;
+
   if (!rm_match_tag(reader, index, type)) return;
+
   bool skipped = rmi_skip_tagged_value(reader, type, nullptr) == RM_OK;
+
   if (!skipped) reader->offset = saved;
 }
 
@@ -831,6 +906,7 @@ static rm_status parse_glyph_item(rmi_scene* ctx, rm_reader* reader, size_t end,
     if (preamble.deleted != 0 && reader->offset != end) {
       return malformed(ctx, "unexpected data after a deleted highlight");
     }
+
     return RM_OK;
   }
 
@@ -842,6 +918,7 @@ static rm_status parse_glyph_item(rmi_scene* ctx, rm_reader* reader, size_t end,
   uint32_t ignored_u32;
   uint8_t ignored_u8;
   rm_reader value;
+
   if (rm_read_subblock(reader, &value) != RM_OK) {
     return malformed(ctx, "a highlight's value runs past its block");
   }
@@ -850,6 +927,7 @@ static rm_status parse_glyph_item(rmi_scene* ctx, rm_reader* reader, size_t end,
    * a stroke from the scene: the editor and the scene walk read it so, and a
    * highlight the page shows has to be one the editor can erase. */
   if (preamble.deleted != 0) return RM_OK;
+
   reader = &value;
   end = reader->size;
   RM_TRY(rm_read_u8(reader, &ignored_u8));
@@ -870,48 +948,61 @@ static rm_status parse_glyph_item(rmi_scene* ctx, rm_reader* reader, size_t end,
    * short or padded field cannot shift the rectangles after it. */
   bool has_text = false;
   rm_str text = {.bytes = "", .length = 0};
+
   if (rm_match_tag(reader, 5, RM_TAG_LENGTH4)) {
     uint32_t text_length;
     RM_TRY(rm_read_u32(reader, &text_length));
     size_t text_end;
+
     if (!rm_fits_within(reader, text_length, end, &text_end)) text_end = end;
+
     rm_str decoded;
     RM_TRY(rm_read_string(reader, text_end, ctx->arena, &decoded));
+
     if (decoded.length != 0) {
       has_text = true;
       text = decoded;
     }
+
     RM_TRY(rm_read_seek(reader, text_end));
   }
 
   if (!rm_match_tag(reader, 6, RM_TAG_LENGTH4)) {
     return malformed(ctx, "a highlight has no rectangles");
   }
+
   rm_reader rectangle_data;
+
   if (rm_read_subblock(reader, &rectangle_data) != RM_OK) {
     return malformed(ctx, "a highlight's rectangles run past its value");
   }
+
   size_t count;
   RM_TRY(rm_read_count(&rectangle_data, &count));
 
   /* Four float64 per rectangle, all inside the rectangle list. Refuse the
    * count before allocating or reading any following field as coordinates. */
   size_t room = rm_reader_remaining(&rectangle_data) / 32u;
+
   if (count > room) {
     return malformed(
         ctx, "a highlight declares %zu rectangles, more than its field holds",
         count);
   }
+
   rm_vec gathered;
   rm_vec_init(&gathered, sizeof(rm_rect));
+
   if (!rm_vec_reserve(&gathered, count)) {
     rm_vec_free(&gathered);
     return RM_ERR_OUT_OF_MEMORY;
   }
 
   rm_status status = RM_OK;
+
   for (size_t i = 0; i < count; i += 1) {
     double x, y, width, height;
+
     if (rm_read_f64(&rectangle_data, &x) != RM_OK ||
         rm_read_f64(&rectangle_data, &y) != RM_OK ||
         rm_read_f64(&rectangle_data, &width) != RM_OK ||
@@ -928,28 +1019,35 @@ static rm_status parse_glyph_item(rmi_scene* ctx, rm_reader* reader, size_t end,
       status = RM_ERR_MALFORMED_PAGE;
       break;
     }
+
     rm_rect rectangle = {.x = x, .y = y, .width = width, .height = height};
+
     if (!rm_vec_push(&gathered, &rectangle)) {
       status = RM_ERR_OUT_OF_MEMORY;
       break;
     }
   }
+
   if (status != RM_OK) {
     rm_vec_free(&gathered);
     return status;
   }
 
   size_t written = gathered.count;
+
   if (written == 0) {
     rm_vec_free(&gathered);
     return malformed(ctx, "a highlight has no rectangles");
   }
+
   rm_rect* rectangles =
       rm_arena_alloc(ctx->arena, written * sizeof *rectangles);
+
   if (rectangles == nullptr) {
     rm_vec_free(&gathered);
     return RM_ERR_OUT_OF_MEMORY;
   }
+
   memcpy(rectangles, gathered.data, written * sizeof *rectangles);
   rm_vec_free(&gathered);
 
@@ -965,6 +1063,7 @@ static rm_status parse_glyph_item(rmi_scene* ctx, rm_reader* reader, size_t end,
 
   bool has_argb = false;
   uint32_t argb = 0;
+
   if (rm_match_tag(reader, 10, RM_TAG_BYTE4)) {
     has_argb = rm_read_u32(reader, &argb) == RM_OK;
   }
@@ -993,19 +1092,26 @@ static rm_status parse_attachment_entry(rmi_scene* ctx, rm_reader* row,
                                         rm_vec* out) {
   const uint8_t* key;
   RM_TRY(rm_read_bytes(row, 16, &key));
+
   if (!rm_match_tag(row, 1, RM_TAG_LENGTH4)) return RM_OK;
+
   rm_reader name_box;
   RM_TRY(rm_read_subblock(row, &name_box));
   rm_crdt_id stamp = RM_CRDT_NONE;
+
   if (rm_match_tag(&name_box, 1, RM_TAG_ID)) {
     RM_TRY(rm_read_bare_crdt(&name_box, &stamp));
   }
+
   if (!rm_match_tag(&name_box, 2, RM_TAG_LENGTH4)) return RM_OK;
+
   rm_reader text;
   RM_TRY(rm_read_subblock(&name_box, &text));
   rm_str name;
   RM_TRY(rm_read_string(&text, text.size, ctx->arena, &name));
+
   if (name.length == 0) return RM_OK;
+
   rmi_attachment entry = {.name = name, .stamp = stamp};
   memcpy(entry.key, key, 16);
   return rm_vec_push(out, &entry) ? RM_OK : RM_ERR_OUT_OF_MEMORY;
@@ -1021,6 +1127,7 @@ static rm_status parse_attachment_entry(rmi_scene* ctx, rm_reader* row,
  * is merged, and the caller counts it. */
 static rm_status parse_attachment_map(rmi_scene* ctx, rm_reader* reader) {
   if (!rm_match_tag(reader, 1, RM_TAG_LENGTH4)) return RM_OK;
+
   rm_reader list;
   RM_TRY(rm_read_subblock(reader, &list));
   size_t count;
@@ -1029,19 +1136,27 @@ static rm_status parse_attachment_map(rmi_scene* ctx, rm_reader* reader) {
   rm_vec entries;
   rm_vec_init(&entries, sizeof(rmi_attachment));
   rm_status status = RM_OK;
+
   for (size_t i = 0; i < count; i += 1) {
     if (rm_reader_remaining(&list) == 0 ||
         !rm_match_tag(&list, 0, RM_TAG_LENGTH4))
       break;
+
     uint32_t entry_length;
     status = rm_read_u32(&list, &entry_length);
+
     if (status != RM_OK) goto done;
+
     size_t entry_end;
+
     if (!rm_fits_within(&list, entry_length, list.size, &entry_end)) break;
+
     rm_reader row = list;
     row.size = entry_end;
     status = parse_attachment_entry(ctx, &row, &entries);
+
     if (status != RM_OK) goto done;
+
     list.offset = entry_end;
   }
 
@@ -1049,6 +1164,7 @@ static rm_status parse_attachment_map(rmi_scene* ctx, rm_reader* reader) {
   for (size_t i = 0; i < entries.count; i += 1) {
     const rmi_attachment* entry = rm_vec_at(&entries, i);
     uint64_t existing_at;
+
     if (rm_keymap_get(&ctx->attachment_index, entry->key, &existing_at)) {
       rmi_attachment* existing =
           rm_vec_at(&ctx->attachments, (size_t)existing_at);
@@ -1057,6 +1173,7 @@ static rm_status parse_attachment_map(rmi_scene* ctx, rm_reader* reader) {
       if (rm_crdt_equal(entry->stamp, RM_CRDT_NONE) ||
           !rm_stamp_newer(existing->stamp, entry->stamp))
         *existing = *entry;
+
     } else if (!rm_vec_push(&ctx->attachments, entry) ||
                !rm_keymap_set(&ctx->attachment_index, entry->key,
                               ctx->attachments.count - 1u)) {
@@ -1084,6 +1201,7 @@ rm_status rmi_parse_image_key(rm_reader keyed, bool* out_has_stamp,
     *out_key_len = 16u;
     return rm_read_bytes(&keyed, 16u, out_key);
   }
+
   if (rm_match_tag(&keyed, 1, RM_TAG_ID)) {
     RM_TRY(rm_read_bare_crdt(&keyed, out_stamp));
     *out_has_stamp = true;
@@ -1092,10 +1210,12 @@ rm_status rmi_parse_image_key(rm_reader keyed, bool* out_has_stamp,
   /* The key sits in a tag-2 wrapper of its own; the bare spelling,
    * which the format also allows, is read as a fallback. */
   rm_reader key_data = keyed;
+
   if (rm_reader_remaining(&keyed) != 16u &&
       rm_match_tag(&keyed, 2, RM_TAG_LENGTH4)) {
     RM_TRY(rm_read_subblock(&keyed, &key_data));
   }
+
   *out_key_len = rm_reader_remaining(&key_data);
   if (*out_key_len >= 16u) RM_TRY(rm_read_bytes(&key_data, 16u, out_key));
 
@@ -1124,13 +1244,17 @@ static rm_status parse_image_item(rmi_scene* ctx, rm_reader* reader,
   if (!rm_match_tag(reader, 6, RM_TAG_LENGTH4)) return RM_OK;
 
   rm_reader value;
+
   if (rm_read_subblock(reader, &value) != RM_OK) {
     return malformed(ctx, "an image item's value runs past its block");
   }
+
   if (preamble.deleted != 0) return RM_OK;
+
   reader = &value;
   uint8_t value_type;
   RM_TRY(rm_read_u8(reader, &value_type));
+
   if (value_type != RM_VALUE_IMAGE_ITEM) {
     return malformed(ctx, "an image item's value is of type %u, not an image",
                      (unsigned)value_type);
@@ -1138,6 +1262,7 @@ static rm_status parse_image_item(rmi_scene* ctx, rm_reader* reader,
 
   const uint8_t* key = nullptr;
   size_t key_length = 0;
+
   if (rm_match_tag(reader, 1, RM_TAG_LENGTH4)) {
     rm_reader keyed;
     RM_TRY(rm_read_subblock(reader, &keyed));
@@ -1146,6 +1271,7 @@ static rm_status parse_image_item(rmi_scene* ctx, rm_reader* reader,
     RM_TRY(rmi_parse_image_key(keyed, &has_stamp, &ignored_stamp, &key,
                                &key_length));
   }
+
   if (rm_match_tag(reader, 2, RM_TAG_ID)) {
     rm_crdt_id ignored;
     RM_TRY(rm_read_bare_crdt(reader, &ignored));
@@ -1153,10 +1279,12 @@ static rm_status parse_image_item(rmi_scene* ctx, rm_reader* reader,
 
   rm_image_vertex vertices[4] = {0};
   size_t floats = 0;
+
   if (rm_match_tag(reader, 3, RM_TAG_LENGTH4)) {
     rm_reader vertex_data;
     RM_TRY(rm_read_subblock(reader, &vertex_data));
     RM_TRY(rm_read_count(&vertex_data, &floats));
+
     if (floats > rm_reader_remaining(&vertex_data) / 4u) {
       return malformed(
           ctx, "an image declares %zu vertex floats, more than its list holds",
@@ -1171,9 +1299,11 @@ static rm_status parse_image_item(rmi_scene* ctx, rm_reader* reader,
       for (size_t i = 0; i < floats; i += 1) {
         float number;
         RM_TRY(rm_read_f32(&vertex_data, &number));
+
         if (!isfinite(number)) {
           return malformed(ctx, "an image vertex is not a finite one");
         }
+
         if (i < 16) {
           rm_image_vertex* vertex = &vertices[i / 4u];
 
@@ -1202,6 +1332,7 @@ static rm_status parse_image_item(rmi_scene* ctx, rm_reader* reader,
   if (key == nullptr) {
     return malformed(ctx, "an image key is %zu bytes, not 16", key_length);
   }
+
   if (floats / 4u != 4u) {
     return malformed(ctx, "an image has %zu vertices, not 4", floats / 4u);
   }
@@ -1210,25 +1341,31 @@ static rm_status parse_image_item(rmi_scene* ctx, rm_reader* reader,
    * the tablet draws these two triangles in this order. */
   if (rm_match_tag(reader, 4, RM_TAG_LENGTH4)) {
     rm_reader index_data;
+
     if (rm_read_subblock(reader, &index_data) != RM_OK) {
       return malformed(ctx, "an image's index list runs past its value");
     }
+
     size_t idx_count = 0;
     RM_TRY(rm_read_count(&index_data, &idx_count));
+
     if (idx_count > rm_reader_remaining(&index_data) / 4u) {
       return malformed(
           ctx, "an image declares %zu indices, more than its list holds",
           idx_count);
     }
+
     if (idx_count != 6u) {
       return malformed(ctx, "an image has %zu indices, not the 6 of a quad",
                        idx_count);
     }
 
     static constexpr uint32_t kQuad[6] = {0, 1, 2, 2, 3, 0};
+
     for (size_t i = 0; i < 6u; i += 1) {
       uint32_t idx;
       RM_TRY(rm_read_u32(&index_data, &idx));
+
       if (idx != kQuad[i]) {
         return malformed(ctx, "an image quad index %zu is %u, not %u", i,
                          (unsigned)idx, (unsigned)kQuad[i]);
@@ -1254,14 +1391,20 @@ rmi_row_envelope_status rmi_next_text_row_envelope(rm_reader* list,
                                                    rm_reader* out_row) {
   rm_reader bounded = *list;
   bounded.size = list_end < list->size ? list_end : list->size;
+
   if (out_row_start != nullptr) *out_row_start = bounded.offset;
   if (bounded.offset >= bounded.size) return RM_ROW_EOF;
   if (!rm_match_tag(&bounded, 0, RM_TAG_LENGTH4)) return RM_ROW_STOP;
+
   uint32_t item_length;
+
   if (rm_read_u32(&bounded, &item_length) != RM_OK) return RM_ROW_SHORT_PREFIX;
+
   size_t item_end;
+
   if (!rm_fits_within(&bounded, item_length, bounded.size, &item_end))
     return RM_ROW_STOP;
+
   *out_row = bounded;
   out_row->size = item_end;
   list->offset = item_end;
@@ -1274,6 +1417,7 @@ rm_status rmi_decode_text_row_tag6(rm_arena* arena, rm_reader* row,
                                    text_item* item,
                                    bool* out_has_value_suffix) {
   if (out_has_value_suffix != nullptr) *out_has_value_suffix = false;
+
   item->text = (rm_str){.bytes = "", .length = 0};
   item->has_marker = false;
   item->marker = 0;
@@ -1282,6 +1426,7 @@ rm_status rmi_decode_text_row_tag6(rm_arena* arena, rm_reader* row,
   if (!rm_match_tag(row, 6, RM_TAG_LENGTH4)) {
     if (rm_reader_remaining(row) > 0 && out_has_value_suffix != nullptr)
       *out_has_value_suffix = true;
+
     return RM_OK;
   }
 
@@ -1293,13 +1438,17 @@ rm_status rmi_decode_text_row_tag6(rm_arena* arena, rm_reader* row,
   RM_TRY(rm_read_u32(row, &value_length));
   size_t value_end;
   bool clamped = !rm_fits_within(row, value_length, row->size, &value_end);
+
   if (clamped) {
     value_end = row->size;
+
     if (out_has_value_suffix != nullptr) *out_has_value_suffix = true;
   }
+
   rm_reader value = *row;
   value.size = value_end;
   row->offset = value_end;
+
   if (rm_reader_remaining(row) > 0 && out_has_value_suffix != nullptr)
     *out_has_value_suffix = true;
 
@@ -1308,10 +1457,13 @@ rm_status rmi_decode_text_row_tag6(rm_arena* arena, rm_reader* row,
   rm_reader probe = value;
   size_t declared = 0;
   RM_TRY(rm_read_count(&probe, &declared));
+
   if (rm_reader_remaining(&probe) == 0) {
     if (out_has_value_suffix != nullptr) *out_has_value_suffix = true;
+
     return RM_OK;
   }
+
   uint8_t encoding = 0;
   RM_TRY(rm_read_u8(&probe, &encoding));
 
@@ -1319,6 +1471,7 @@ rm_status rmi_decode_text_row_tag6(rm_arena* arena, rm_reader* row,
     if (declared > rm_reader_remaining(&probe) &&
         out_has_value_suffix != nullptr)
       *out_has_value_suffix = true;
+
     RM_TRY(rm_read_string(&value, value.size, arena, &item->text));
 
     /* A nonzero marker after the string makes this row markup. The string may
@@ -1327,35 +1480,44 @@ rm_status rmi_decode_text_row_tag6(rm_arena* arena, rm_reader* row,
      * here too, even when the paragraph calls itself plain. A marker cut
      * short inside the value leaves the decoded string as text. */
     rm_reader tmp = value;
+
     if (rm_match_tag(&tmp, TAG_MARKER, RM_TAG_BYTE4)) {
       uint32_t code = 0;
+
       if (rm_read_u32(&tmp, &code) == RM_OK) {
         value = tmp;
+
         if (code != 0) {
           item->has_marker = true;
           item->marker = code;
         }
+
       } else if (out_has_value_suffix != nullptr) {
         *out_has_value_suffix = true;
       }
     }
+
     if (rm_reader_remaining(&value) > 0 && out_has_value_suffix != nullptr)
       *out_has_value_suffix = true;
+
     return RM_OK;
   }
 
   if (out_has_value_suffix != nullptr) *out_has_value_suffix = true;
+
   size_t available = rm_reader_remaining(&probe);
   size_t skip_len = declared < available ? declared : available;
   const uint8_t* unused = nullptr;
   RM_TRY(rm_read_bytes(&probe, skip_len, &unused));
   uint32_t code = 0;
+
   if (declared <= available && rm_match_tag(&probe, TAG_MARKER, RM_TAG_BYTE4) &&
       rm_read_u32(&probe, &code) == RM_OK && code != 0) {
     item->opaque_span = 1u;
   } else {
     item->opaque_span = skip_len > 0 ? (uint64_t)skip_len : 1u;
   }
+
   return RM_OK;
 }
 
@@ -1368,7 +1530,9 @@ rm_status rmi_parse_text_row(rmi_scene* ctx, rm_reader* row, text_item* item) {
   RM_TRY(rm_expect_tag(row, 5, RM_TAG_BYTE4));
   RM_TRY(rm_read_u32(row, &item->deleted));
   item->text = (rm_str){.bytes = "", .length = 0};
+
   if (item->deleted != 0) return RM_OK;
+
   return rmi_decode_text_row_tag6(ctx->arena, row, item, nullptr);
 }
 
@@ -1380,17 +1544,23 @@ static rm_status parse_text_items(rmi_scene* ctx, rm_reader* reader,
                                   rm_vec* out, bool* out_envelope_error) {
   *out_envelope_error = false;
   if (!rm_match_tag(reader, 1, RM_TAG_LENGTH4)) return RM_OK;
+
   rm_reader container;
+
   if (rm_read_subblock(reader, &container) != RM_OK) {
     *out_envelope_error = true;
     return RM_ERR_MALFORMED_PAGE;
   }
+
   if (!rm_match_tag(&container, 1, RM_TAG_LENGTH4)) return RM_OK;
+
   rm_reader list;
+
   if (rm_read_subblock(&container, &list) != RM_OK) {
     *out_envelope_error = true;
     return RM_ERR_MALFORMED_PAGE;
   }
+
   size_t count;
   RM_TRY(rm_read_count(&list, &count));
 
@@ -1398,14 +1568,17 @@ static rm_status parse_text_items(rmi_scene* ctx, rm_reader* reader,
     rm_reader row;
     rmi_row_envelope_status env =
         rmi_next_text_row_envelope(&list, list.size, nullptr, &row);
+
     if (env == RM_ROW_EOF || env == RM_ROW_STOP) break;
     if (env == RM_ROW_SHORT_PREFIX) return RM_ERR_UNEXPECTED_EOF;
 
     text_item item;
     rm_status status = rmi_parse_text_row(ctx, &row, &item);
+
     if (status != RM_OK) return status;
     if (!rm_vec_push(out, &item)) return RM_ERR_OUT_OF_MEMORY;
   }
+
   return RM_OK;
 }
 
@@ -1416,6 +1589,7 @@ rm_status rmi_parse_style_value(rm_reader* reader,
   *out_has_format = false;
   *out_format = (rm_paragraph_format){0};
   if (!rm_match_tag(reader, 1, RM_TAG_BYTE1)) return RM_OK;
+
   rm_paragraph_format format = {0};
   RM_TRY(rm_read_u8(reader, &format.raw));
 
@@ -1426,26 +1600,33 @@ rm_status rmi_parse_style_value(rm_reader* reader,
     RM_TRY(rm_read_u8(reader, &format.second));
     format.has_second = true;
   }
+
   if (rm_match_tag(reader, 3, RM_TAG_BYTE4)) {
     RM_TRY(rm_read_u32(reader, &format.third));
     format.has_third = true;
   }
+
   *out_format = format;
   *out_has_format = true;
   return RM_OK;
 }
 
+/* Decode one style value into an entry added to out; out_decoded says whether
+ * the value could be read. */
 static rm_status parse_style_value(rm_reader* reader, rm_crdt_id key,
                                    rm_crdt_id stamp, rm_vec* out,
                                    bool* out_decoded) {
   *out_decoded = true;
   rm_paragraph_format format;
   bool has_format = false;
+
   if (rmi_parse_style_value(reader, &format, &has_format) != RM_OK) {
     *out_decoded = false;
     return RM_OK;
   }
+
   if (!has_format) return RM_OK;
+
   rmi_style_entry entry = {.key = key, .stamp = stamp, .format = format};
 
   /* Stored as a pair, not interpreted field by field: telling the known
@@ -1464,13 +1645,16 @@ static rm_status parse_style_value(rm_reader* reader, rm_crdt_id key,
                           (entry.format.third >> 10) == 0 &&
                           ((entry.format.third >> 4) & 0x0Fu) <= 2 &&
                           (entry.format.third & 0x0Fu) <= 2;
+
   if (further && !heading_pair && !nested_list_pair) {
     RM_LOG_DEBUGF("page: paragraph style %u carries an unseen pair (%d, %ld)",
                   (unsigned)entry.format.raw,
                   entry.format.has_second ? (int)entry.format.second : -1,
                   entry.format.has_third ? (long)entry.format.third : -1L);
   }
+
   if (!rm_vec_push(out, &entry)) return RM_ERR_OUT_OF_MEMORY;
+
   if (rm_paragraph_format_style(&entry.format) == RM_PARA_UNKNOWN) {
     /* A style we do not know is kept and drawn as plain text, and said out
      * loud, so that a new style value reports itself rather than passing for
@@ -1478,6 +1662,7 @@ static rm_status parse_style_value(rm_reader* reader, rm_crdt_id key,
     RM_LOG_DEBUGF("render: unknown paragraph style %u",
                   (unsigned)entry.format.raw);
   }
+
   return RM_OK;
 }
 
@@ -1488,37 +1673,52 @@ static rm_status parse_paragraph_styles(rm_reader* reader, rm_vec* out,
                                         bool* out_envelope_error) {
   *out_envelope_error = false;
   if (!rm_match_tag(reader, 2, RM_TAG_LENGTH4)) return RM_OK;
+
   rm_reader container;
+
   if (rm_read_subblock(reader, &container) != RM_OK) {
     *out_envelope_error = true;
     return RM_ERR_MALFORMED_PAGE;
   }
+
   if (!rm_match_tag(&container, 1, RM_TAG_LENGTH4)) return RM_OK;
+
   rm_reader list;
+
   if (rm_read_subblock(&container, &list) != RM_OK) {
     *out_envelope_error = true;
     return RM_ERR_MALFORMED_PAGE;
   }
+
   size_t count;
+
   if (rm_read_count(&list, &count) != RM_OK) return RM_OK;
 
   for (size_t i = 0; i < count; i += 1) {
     if (rm_reader_remaining(&list) == 0) break;
+
     rm_crdt_id key;
+
     if (rm_read_bare_crdt(&list, &key) != RM_OK) break;
+
     rm_crdt_id stamp = RM_CRDT_NONE;
+
     if (rm_match_tag(&list, 1, RM_TAG_ID) &&
         rm_read_bare_crdt(&list, &stamp) != RM_OK)
       break;
     if (!rm_match_tag(&list, 2, RM_TAG_LENGTH4)) break;
+
     rm_reader value;
+
     if (rm_read_subblock(&list, &value) != RM_OK) break;
 
     bool decoded = false;
     rm_status status = parse_style_value(&value, key, stamp, out, &decoded);
+
     if (status != RM_OK) return status;
     if (!decoded) break;
   }
+
   return RM_OK;
 }
 
@@ -1552,6 +1752,7 @@ static void layout_free(rmi_text_layout* layout) {
     rm_buf_free(&line->text);
     rm_vec_free(&line->faces);
   }
+
   rm_vec_free(&layout->lines);
   rm_vec_free(&layout->styles);
   rm_idmap_free(&layout->place_of_character);
@@ -1572,6 +1773,7 @@ static bool record_place(rmi_text_layout* layout, rm_crdt_id id,
       rm_idmap_contains(&layout->place_of_character, id) &&
       !rm_idmap_set(&layout->place_ambiguous, id, 1))
     return false;
+
   return rm_idmap_set(&layout->place_of_character, id, packed);
 }
 
@@ -1580,6 +1782,7 @@ static bool record_place(rmi_text_layout* layout, rm_crdt_id id,
 static bool record_flat_scalar(rmi_text_layout* layout, bool collect_map,
                                rm_crdt_id id, bool inline_image) {
   if (!collect_map) return true;
+
   uint8_t img = inline_image ? 1u : 0u;
   return rm_vec_push(&layout->flat_ids, &id) &&
          rm_vec_push(&layout->flat_inline_image, &img);
@@ -1808,6 +2011,7 @@ static bool layout_anchor(const rmi_text_layout* layout, rm_crdt_id anchor,
     *out = (rm_text_anchor){.paragraph = 0, .offset = 0};
     return true;
   }
+
   if (rm_crdt_equal(anchor, rm_crdt_make(0, ANCHOR_END_SENTINEL))) {
     /* Just past the last character, the way any anchor is — and a newline,
      * like every newline, ends its own paragraph: text ending in a Return
@@ -1821,6 +2025,7 @@ static bool layout_anchor(const rmi_text_layout* layout, rm_crdt_id anchor,
      * — no lines, or the one empty line the parser starts with — ends where
      * it starts. */
     size_t count = layout->lines.count;
+
     if (count == 0) {
       *out = (rm_text_anchor){.paragraph = 0, .offset = 0};
       return true;
@@ -1828,16 +2033,20 @@ static bool layout_anchor(const rmi_text_layout* layout, rm_crdt_id anchor,
 
     size_t last = count - 1u;
     const rmi_line_build* line = rm_vec_at(&layout->lines, last);
+
     if (count == 1 && line->faces.count == 0) {
       *out = (rm_text_anchor){.paragraph = 0, .offset = 0};
       return true;
     }
+
     if (line->faces.count == 0 && last > 0) {
       last -= 1u;
       line = rm_vec_at(&layout->lines, last);
     }
+
     if (last > (size_t)INT32_MAX || line->faces.count >= (size_t)INT32_MAX)
       return false;
+
     *out = (rm_text_anchor){
         .paragraph = (int32_t)last,
         .offset = (int32_t)line->faces.count + 1,
@@ -1846,10 +2055,12 @@ static bool layout_anchor(const rmi_text_layout* layout, rm_crdt_id anchor,
   }
 
   uint64_t packed;
+
   if (rm_idmap_get(&layout->place_of_character, anchor, &packed)) {
     *out = anchor_unpack(packed);
     return true;
   }
+
   return false;
 }
 
@@ -1859,11 +2070,13 @@ bool rmi_next_text_settings_field(rm_reader* settings, uint32_t* out_tag,
                                   uint8_t* out_type, rm_reader* out_field) {
   *out_field = (rm_reader){0};
   if (settings->offset >= settings->size) return false;
+
   if (rm_read_tag(settings, out_tag, out_type) != RM_OK ||
       rmi_skip_tagged_value(settings, *out_type, out_field) != RM_OK) {
     settings->offset = settings->size;
     return false;
   }
+
   return true;
 }
 
@@ -1874,16 +2087,21 @@ static void read_settings_width_value(uint32_t index, uint8_t type,
                                       rm_reader field, rm_crdt_id* previous,
                                       bool* out_has_width, double* out_width) {
   if (index != 1 || type != RM_TAG_LENGTH4) return;
+
   rm_crdt_id stamp;
   float value;
+
   if (rm_read_crdt(&field, 1, &stamp) != RM_OK ||
       !rm_match_tag(&field, 2, RM_TAG_BYTE4) ||
       rm_read_f32(&field, &value) != RM_OK) {
     return;
   }
+
   double result = (double)value;
+
   if (!isfinite(result) || result < 0.0 || rm_stamp_newer(*previous, stamp))
     return;
+
   *previous = stamp;
   *out_width = result;
   *out_has_width = true;
@@ -1891,7 +2109,9 @@ static void read_settings_width_value(uint32_t index, uint8_t type,
 
 /* The text rows read from every RootText block of a page, in file order. */
 typedef struct text_roots {
+  /* The rows of all roots. */
   rm_vec rows;
+  /* Number of RootText blocks merged into `rows` so far. */
   size_t count;
 } text_roots;
 
@@ -2017,8 +2237,11 @@ static int compare_chain_heads(const void* a, const void* b) {
  * root in roots_are_disjoint, the row itself in rows_for_independent_roots.
  */
 typedef struct root_range {
+  /* The author whose counters the range covers. */
   uint8_t author;
+  /* First and last counter of the range, both included. */
   uint64_t first, last;
+  /* Source root, or the row index when ranges are keyed by row. */
   size_t root;
 } root_range;
 
@@ -2568,7 +2791,9 @@ done:
 /* Scene walk & placement                                              */
 /* ------------------------------------------------------------------ */
 
+/* The context a scene item grouping key reads. */
 typedef struct scene_key_ctx {
+  /* The scene items. */
   const rmi_scene_item* items;
 } scene_key_ctx;
 
@@ -2577,6 +2802,7 @@ static rm_crdt_id scene_parent_key(size_t index, void* ctx) {
   return ((scene_key_ctx*)ctx)->items[index].parent;
 }
 
+/* Group scene items by the node they hang on. */
 bool rmi_scene_group_by_parent(const rmi_scene_item* items, size_t count,
                                rm_grouping* out) {
   scene_key_ctx key_ctx = {.items = items};
@@ -2590,8 +2816,10 @@ bool rmi_append_unlinked_placements(rmi_scene* ctx,
   rm_idmap linked = {0};
   bool ok = false;
   const rmi_scene_item* items = ctx->items.data;
+
   for (size_t i = 0; i < ctx->items.count; ++i) {
     const rmi_scene_item* item = &items[i];
+
     if (item->kind == ITEM_GROUP && !item->deleted &&
         rmi_tree_links(tree, item->parent, item->group) &&
         !rm_idmap_set(&linked, item->group, 1))
@@ -2601,39 +2829,60 @@ bool rmi_append_unlinked_placements(rmi_scene* ctx,
   for (size_t i = 0; i < ctx->tree_events.count; ++i) {
     const rmi_tree_event* event = &tree->events[i];
     uint64_t latest;
+
     if (!rm_idmap_get(&tree->placed_by, event->node, &latest) || latest != i ||
         rm_idmap_contains(&tree->removed, event->node) ||
         rm_idmap_contains(&linked, event->node))
       continue;
+
     rmi_scene_item edge = {.kind = ITEM_GROUP,
                            .group = event->node,
                            .parent = event->parent,
                            .placement_only = true};
+
     if (!rm_vec_push(&ctx->items, &edge)) goto done;
   }
+
   ok = true;
 done:
   rm_idmap_free(&linked);
   return ok;
 }
 
+/* One level of the iterative scene walk: a node and the children left to visit.
+ */
 typedef struct walk_frame {
+  /* The node being walked. */
   rm_crdt_id node;
+  /* Indices of the node's children in drawing order. */
   uint32_t* children;
+  /* Number of children. */
   size_t child_count;
+  /* Index of the next child to visit. */
   size_t next;
 } walk_frame;
 
+/* The state of one scene walk. */
 typedef struct scene_walk {
+  /* The scene items. */
   const rmi_scene_item* items;
+  /* Children of each node. */
   const rm_grouping* children_of;
+  /* The tree state deciding which nodes are live. */
   const rmi_tree_state* tree;
+  /* Whether each item has been placed. */
   bool* placed;
+  /* Nodes already entered, so a cycle is walked once. */
   rm_idmap visited_nodes;
+  /* The strokes found, in drawing order. */
   rm_vec strokes;
+  /* The images found, in drawing order. */
   rm_vec images;
+  /* Where highlights are collected, or null. */
   rm_vec* glyphs;
+  /* Where ordering events are collected, or null. */
   rm_vec* events;
+  /* Set when an allocation failed during the walk. */
   bool failed;
 } scene_walk;
 
@@ -2642,7 +2891,9 @@ typedef struct scene_walk {
 static void push_scene_event(scene_walk* walk, rm_crdt_id parent, rm_crdt_id id,
                              rmi_item_kind kind) {
   if (walk->events == nullptr) return;
+
   rmi_scene_event event = {.parent = parent, .id = id, .kind = kind};
+
   if (!rm_vec_push(walk->events, &event)) walk->failed = true;
 }
 
@@ -2652,10 +2903,12 @@ static uint32_t* children_in_chain_order(const scene_walk* walk,
                                          rm_crdt_id node, size_t* out_count) {
   const uint32_t* children;
   size_t count;
+
   if (!rm_grouping_find(walk->children_of, node, &children, &count)) {
     *out_count = 0;
     return calloc(1, sizeof(uint32_t));
   }
+
   return rmi_chain_order(children, count, walk->items, out_count);
 }
 
@@ -2668,6 +2921,7 @@ static void walk_from(scene_walk* walk, rm_crdt_id root) {
   if (rm_idmap_contains(&walk->tree->removed, root) ||
       rm_idmap_contains(&walk->visited_nodes, root))
     return;
+
   if (!rm_idmap_set(&walk->visited_nodes, root, 1)) {
     walk->failed = true;
     return;
@@ -2677,6 +2931,7 @@ static void walk_from(scene_walk* walk, rm_crdt_id root) {
   rm_vec_init(&stack, sizeof(walk_frame));
   walk_frame first = {.node = root, .next = 0};
   first.children = children_in_chain_order(walk, root, &first.child_count);
+
   if (first.children == nullptr || !rm_vec_push(&stack, &first)) {
     free(first.children);
     walk->failed = true;
@@ -2687,17 +2942,23 @@ static void walk_from(scene_walk* walk, rm_crdt_id root) {
   while (stack.count > 0) {
     walk_frame* frame = rm_vec_at(&stack, stack.count - 1);
     bool descended = false;
+
     while (frame->next < frame->child_count) {
       uint32_t index = frame->children[frame->next];
       frame->next += 1;
+
       if (walk->placed[index]) continue;
+
       walk->placed[index] = true;
+
       if (walk->items[index].deleted != 0) continue;
 
       switch (walk->items[index].kind) {
         case ITEM_STROKE: {
           rmi_ordered_stroke entry = {.item = index, .parent = frame->node};
+
           if (!rm_vec_push(&walk->strokes, &entry)) walk->failed = true;
+
           push_scene_event(walk, frame->node, walk->items[index].id,
                            ITEM_STROKE);
           break;
@@ -2710,10 +2971,12 @@ static void walk_from(scene_walk* walk, rm_crdt_id root) {
           if (!rmi_tree_links(walk->tree, frame->node, child)) continue;
           if (rm_idmap_contains(&walk->tree->removed, child)) continue;
           if (rm_idmap_contains(&walk->visited_nodes, child)) continue;
+
           if (!rm_idmap_set(&walk->visited_nodes, child, 1)) {
             walk->failed = true;
             break;
           }
+
           push_scene_event(walk, frame->node, walk->items[index].id,
                            ITEM_GROUP);
 
@@ -2723,6 +2986,7 @@ static void walk_from(scene_walk* walk, rm_crdt_id root) {
           walk_frame next = {.node = child, .next = 0};
           next.children =
               children_in_chain_order(walk, child, &next.child_count);
+
           if (next.children == nullptr || !rm_vec_push(&stack, &next)) {
             free(next.children);
             walk->failed = true;
@@ -2739,7 +3003,9 @@ static void walk_from(scene_walk* walk, rm_crdt_id root) {
               .strokes_before = walk->strokes.count,
               .parent = frame->node,
           };
+
           if (!rm_vec_push(&walk->images, &entry)) walk->failed = true;
+
           push_scene_event(walk, frame->node, walk->items[index].id,
                            ITEM_IMAGE);
           break;
@@ -2748,19 +3014,24 @@ static void walk_from(scene_walk* walk, rm_crdt_id root) {
         case ITEM_GLYPH:
           if (!rm_vec_push(walk->glyphs, &walk->items[index].glyph))
             walk->failed = true;
+
           push_scene_event(walk, frame->node, walk->items[index].id,
                            ITEM_GLYPH);
           break;
         case ITEM_TOMBSTONE:
           break;
       }
+
       if (descended) break;
     }
+
     if (descended) continue;
+
     walk_frame* top = rm_vec_at(&stack, stack.count - 1);
     free(top->children);
     stack.count -= 1;
   }
+
   rm_vec_free(&stack);
 }
 
@@ -2790,6 +3061,7 @@ bool rmi_scene_order_items_ex(rmi_scene* ctx, rm_vec* out_strokes,
     size_t c = 0;
     rm_crdt_id key;
     uint64_t val;
+
     while (rm_idmap_next(&tree.removed, &c, &key, &val)) {
       if (!rm_idmap_set(out_edit_removed, key, val)) goto done;
     }
@@ -2801,17 +3073,21 @@ bool rmi_scene_order_items_ex(rmi_scene* ctx, rm_vec* out_strokes,
     size_t cursor = 0;
     rm_crdt_id hidden;
     uint64_t value;
+
     while (rm_idmap_next(&ctx->hidden_nodes, &cursor, &hidden, &value)) {
       if (!rm_idmap_set(&tree.removed, hidden, 1)) goto done;
     }
+
     if (!rmi_removed_subtrees(ctx->items.data, ctx->items.count, &tree))
       goto done;
   }
 
   if (!rmi_append_unlinked_placements(ctx, &tree)) goto done;
+
   const rmi_scene_item* items = ctx->items.data;
   size_t count = ctx->items.count;
   scene_key_ctx key_ctx = {.items = items};
+
   if (!rm_grouping_build(&children_of, count, scene_parent_key, &key_ctx))
     goto done;
 
@@ -2825,6 +3101,7 @@ bool rmi_scene_order_items_ex(rmi_scene* ctx, rm_vec* out_strokes,
   }
 
   placed = calloc(count == 0 ? 1 : count, sizeof *placed);
+
   if (placed == nullptr) goto done;
 
   scene_walk walk = {
@@ -2844,13 +3121,16 @@ bool rmi_scene_order_items_ex(rmi_scene* ctx, rm_vec* out_strokes,
    * names. */
   if (tree.has_root_placements) {
     walk_from(&walk, RM_CRDT_ROOT);
+
     if (walk.failed) goto done_walk;
   }
 
   for (size_t i = 0; i < count; i += 1) {
     if (rm_idmap_contains(&interior, items[i].parent)) continue;
     if (placed[i]) continue;
+
     walk_from(&walk, items[i].parent);
+
     if (walk.failed) goto done_walk;
   }
 
@@ -2861,10 +3141,14 @@ bool rmi_scene_order_items_ex(rmi_scene* ctx, rm_vec* out_strokes,
     if (items[i].deleted != 0) continue;
 
     rm_crdt_id parent = items[i].parent;
+
     if (rm_idmap_contains(&tree.removed, parent)) continue;
+
     if (items[i].kind == ITEM_STROKE) {
       rmi_ordered_stroke entry = {.item = (uint32_t)i, .parent = parent};
+
       if (!rm_vec_push(&walk.strokes, &entry)) goto done_walk;
+
       push_scene_event(&walk, parent, items[i].id, ITEM_STROKE);
     } else if (items[i].kind == ITEM_IMAGE) {
       rmi_placed_image entry = {
@@ -2872,13 +3156,17 @@ bool rmi_scene_order_items_ex(rmi_scene* ctx, rm_vec* out_strokes,
           .strokes_before = walk.strokes.count,
           .parent = parent,
       };
+
       if (!rm_vec_push(&walk.images, &entry)) goto done_walk;
+
       push_scene_event(&walk, parent, items[i].id, ITEM_IMAGE);
     } else if (items[i].kind == ITEM_GLYPH) {
       if (!rm_vec_push(glyphs, &items[i].glyph)) goto done_walk;
+
       push_scene_event(&walk, parent, items[i].id, ITEM_GLYPH);
     }
   }
+
   ok = !walk.failed;
 
 done_walk:
@@ -2912,12 +3200,17 @@ bool rmi_scene_order_items(rmi_scene* ctx, rm_vec* out_strokes,
 bool rmi_scene_anchor_under(const rmi_scene* ctx, rm_crdt_id parent,
                             rm_text_anchor* out) {
   if (!ctx->has_text) return false;
+
   uint64_t index;
+
   if (!rm_idmap_get(&ctx->anchor_of_node, parent, &index)) return false;
+
   const rmi_node_anchor* node = rm_vec_at(&ctx->node_anchors, (size_t)index);
   rm_text_anchor place;
+
   if (!node->has_target || !layout_anchor(&ctx->text, node->anchor, &place))
     return false;
+
   place.has_origin_x = node->has_origin_x;
   place.origin_x = node->origin_x;
   *out = place;
@@ -2929,7 +3222,9 @@ bool rmi_scene_anchor_under(const rmi_scene* ctx, rm_crdt_id parent,
 const rm_str* rmi_scene_attachment_name(const rmi_scene* ctx,
                                         const uint8_t* key) {
   uint64_t at;
+
   if (!rm_keymap_get(&ctx->attachment_index, key, &at)) return nullptr;
+
   const rmi_attachment* entry = rm_vec_at(&ctx->attachments, (size_t)at);
   return &entry->name;
 }
@@ -2955,6 +3250,7 @@ void rmi_scene_free_scratch(rmi_scene* ctx) {
   if (ctx->has_text) layout_free(&ctx->text);
 }
 
+/* Free the scene's scratch arrays and its arena. */
 void rmi_scene_destroy(rmi_scene* ctx) {
   rmi_scene_free_scratch(ctx);
   rm_arena_destroy(ctx->arena);
@@ -2965,26 +3261,32 @@ void rmi_scene_destroy(rmi_scene* ctx) {
  * winning over older. */
 static rm_status apply_visibility(rmi_scene* ctx, const rmi_tree_node* node) {
   if (!node->has_visible) return RM_OK;
+
   uint64_t index;
+
   if (rm_idmap_get(&ctx->visibility_of_node, node->id, &index)) {
     rm_crdt_id* stamp = rm_vec_at(&ctx->visibility_stamps, (size_t)index);
 
     /* Counters are page-wide. Author breaks concurrent ties; an older record
      * arriving later must not undo a newer visibility edit. */
     if (rm_stamp_newer(*stamp, node->visibility_stamp)) return RM_OK;
+
     *stamp = node->visibility_stamp;
   } else {
     index = ctx->visibility_stamps.count;
+
     if (!rm_vec_push(&ctx->visibility_stamps, &node->visibility_stamp) ||
         !rm_idmap_set(&ctx->visibility_of_node, node->id, index)) {
       return RM_ERR_OUT_OF_MEMORY;
     }
   }
+
   if (node->visible) {
     (void)rm_idmap_take(&ctx->hidden_nodes, node->id, nullptr);
   } else if (!rm_idmap_set(&ctx->hidden_nodes, node->id, 1)) {
     return RM_ERR_OUT_OF_MEMORY;
   }
+
   return RM_OK;
 }
 
@@ -2993,11 +3295,13 @@ static rm_status apply_visibility(rmi_scene* ctx, const rmi_tree_node* node) {
 static rm_status keep_scene_item(rmi_scene* ctx, rmi_scene_item* item,
                                  size_t block_start) {
   item->block_start = block_start;
+
   if (!rm_vec_push(&ctx->items, item)) return RM_ERR_OUT_OF_MEMORY;
 
   /* A value-less item holds its place even when its deletion count is zero.
    * A longer deletion still came from a single block in the file. */
   if (item->deleted != 0) ctx->deleted_items += 1;
+
   return RM_OK;
 }
 
@@ -3267,8 +3571,11 @@ static rm_status parse_blocks(rmi_scene* ctx, text_roots* roots,
  * also requires spaces through the end of the field. */
 static bool has_version_padding(const uint8_t* data) {
   size_t at = sizeof(RM_HEADER_PREFIX) - 1;
+
   while (at < RM_HEADER_LENGTH && data[at] >= '0' && data[at] <= '9') ++at;
+
   while (at < RM_HEADER_LENGTH && data[at] == ' ') ++at;
+
   return at == RM_HEADER_LENGTH;
 }
 
@@ -3283,22 +3590,26 @@ static rm_status check_header(const uint8_t* data, size_t size,
     rmi_error_set(out_error, RM_ERR_UNEXPECTED_EOF, 0, 0, nullptr);
     return RM_ERR_UNEXPECTED_EOF;
   }
+
   if (memcmp(data, RM_HEADER, RM_HEADER_LENGTH) != 0) {
     /* A page of an older generation is not a broken file, and the two must
      * not arrive as one error: the caller leaves the page out and tells the
      * user which format it is in, and it can only say that about a version it
      * has actually read. */
     int version = 0;
+
     if (rm_header_version((const char*)data, RM_HEADER_LENGTH, &version) &&
         version != RM_SUPPORTED_VERSION && has_version_padding(data)) {
       rmi_error_set(out_error, RM_ERR_UNSUPPORTED_VERSION, version, 0, nullptr);
       return RM_ERR_UNSUPPORTED_VERSION;
     }
+
     char seen[33] = {0};
     memcpy(seen, data, 32);
     rmi_error_set(out_error, RM_ERR_UNSUPPORTED_FORMAT, 0, 0, seen);
     return RM_ERR_UNSUPPORTED_FORMAT;
   }
+
   return RM_OK;
 }
 
@@ -3307,23 +3618,32 @@ static rm_status check_header(const uint8_t* data, size_t size,
 static int compare_scene_cuts(const void* a, const void* b) {
   const rm_crdt_id* x = a;
   const rm_crdt_id* y = b;
+
   if (x->author != y->author) return (int)x->author - (int)y->author;
+
   return (x->counter > y->counter) - (x->counter < y->counter);
 }
 
+/* A span of counters of one author, with the item it came from. */
 typedef struct scene_span_ref {
+  /* First and last counter of the span. */
   uint64_t start, last;
+  /* Index of the span's item before sorting. */
   uint32_t orig_idx;
+  /* Author whose counters the span covers. */
   uint8_t author;
 } scene_span_ref;
 
+/* Order two span references by author, then by first counter. */
 static int compare_scene_span_refs(const void* a, const void* b) {
   const scene_span_ref* x = a;
   const scene_span_ref* y = b;
+
   if (x->author != y->author) return (int)x->author - (int)y->author;
   if (x->start != y->start)
     return (x->start > y->start) - (x->start < y->start);
   if (x->last != y->last) return (x->last > y->last) - (x->last < y->last);
+
   return (x->orig_idx > y->orig_idx) - (x->orig_idx < y->orig_idx);
 }
 
@@ -3333,7 +3653,9 @@ static rm_status split_scene_tombstones(rmi_scene* ctx) {
   const rmi_scene_item* items = ctx->items.data;
   size_t count = ctx->items.count;
   size_t i = 0;
+
   while (i < count && items[i].deleted <= 1) ++i;
+
   if (i == count) return RM_OK;
 
   rm_vec cuts, expanded, rows, parts, split_pool;
@@ -3349,23 +3671,30 @@ static rm_status split_scene_tombstones(rmi_scene* ctx) {
 
   for (size_t k = 0; k < count; ++k) {
     rm_crdt_id left = items[k].left, right = items[k].right;
+
     if (!rm_crdt_equal(left, RM_CRDT_NONE) && left.counter < UINT64_MAX) {
       ++left.counter;
+
       if (!rm_vec_push(&cuts, &left)) goto done;
     }
+
     if (!rm_crdt_equal(right, RM_CRDT_NONE) && !rm_vec_push(&cuts, &right))
       goto done;
   }
+
   rm_crdt_id* cut = cuts.data;
   size_t unique_cuts = 0;
+
   if (cuts.count > 0) {
     qsort(cut, cuts.count, sizeof *cut, compare_scene_cuts);
+
     for (size_t k = 0; k < cuts.count; ++k) {
       if (unique_cuts == 0 || !rm_crdt_equal(cut[unique_cuts - 1], cut[k])) {
         cut[unique_cuts++] = cut[k];
       }
     }
   }
+
   if (unique_cuts == 0) {
     status = RM_OK;
     goto done;
@@ -3374,6 +3703,7 @@ static rm_status split_scene_tombstones(rmi_scene* ctx) {
   refs = calloc(count, sizeof *refs);
   first_part = calloc(count, sizeof *first_part);
   part_count = calloc(count, sizeof *part_count);
+
   if (!refs || !first_part || !part_count) goto done;
 
   for (size_t k = 0; k < count; ++k) {
@@ -3384,6 +3714,7 @@ static rm_status split_scene_tombstones(rmi_scene* ctx) {
         .author = items[k].id.author,
     };
   }
+
   qsort(refs, count, sizeof *refs, compare_scene_span_refs);
 
   for (size_t comp_lo = 0; comp_lo < count;) {
@@ -3392,12 +3723,15 @@ static rm_status split_scene_tombstones(rmi_scene* ctx) {
     uint64_t comp_last = refs[comp_lo].last;
     size_t comp_hi = comp_lo + 1u;
     bool needs_split = items[refs[comp_lo].orig_idx].deleted > 1;
+
     while (comp_hi < count && refs[comp_hi].author == author &&
            refs[comp_hi].start <= comp_last) {
       if (refs[comp_hi].last > comp_last) comp_last = refs[comp_hi].last;
       if (items[refs[comp_hi].orig_idx].deleted > 1) needs_split = true;
+
       comp_hi += 1u;
     }
+
     if (!needs_split) {
       comp_lo = comp_hi;
       continue;
@@ -3405,8 +3739,10 @@ static rm_status split_scene_tombstones(rmi_scene* ctx) {
 
     /* Find distinct global cuts inside (comp_start, comp_last] on author. */
     size_t cut_lo = 0, cut_hi_bound = unique_cuts;
+
     while (cut_lo < cut_hi_bound) {
       size_t mid = cut_lo + (cut_hi_bound - cut_lo) / 2u;
+
       if (cut[mid].author < author ||
           (cut[mid].author == author && cut[mid].counter <= comp_start)) {
         cut_lo = mid + 1u;
@@ -3414,12 +3750,16 @@ static rm_status split_scene_tombstones(rmi_scene* ctx) {
         cut_hi_bound = mid;
       }
     }
+
     size_t cut_hi = cut_lo;
+
     while (cut_hi < unique_cuts && cut[cut_hi].author == author &&
            cut[cut_hi].counter <= comp_last) {
       cut_hi += 1u;
     }
+
     size_t comp_cuts = cut_hi - cut_lo;
+
     if (comp_cuts == 0) {
       comp_lo = comp_hi;
       continue;
@@ -3427,12 +3767,14 @@ static rm_status split_scene_tombstones(rmi_scene* ctx) {
 
     rows.count = 0;
     parts.count = 0;
+
     for (size_t k = comp_lo; k < comp_hi; ++k) {
       const rmi_scene_item* it = &items[refs[k].orig_idx];
       text_item row = {.id = it->id,
                        .left = it->left,
                        .right = it->right,
                        .deleted = it->deleted};
+
       if (!rm_vec_push(&rows, &row)) goto done;
     }
 
@@ -3443,7 +3785,9 @@ static rm_status split_scene_tombstones(rmi_scene* ctx) {
                              : SIZE_MAX;
     rm_status split_status = rm_split_text_runs_with_cuts(
         rows.data, rows.count, cut + cut_lo, comp_cuts, comp_budget, &parts);
+
     if (split_status == RM_ERR_OUT_OF_MEMORY) goto done;
+
     if (split_status == RM_ERR_MALFORMED_PAGE) {
       ctx->other_blocks += 1u;
       (void)malformed(ctx, "overlapping scene tombstones exceed split budget");
@@ -3460,15 +3804,20 @@ static rm_status split_scene_tombstones(rmi_scene* ctx) {
       item.left = part->left;
       item.right = part->right;
       item.deleted = part->deleted;
+
       if (split_pool.count > UINT32_MAX) {
         status = RM_ERR_TOO_MANY_TO_NUMBER;
         goto done;
       }
+
       if (part_count[orig_idx] == 0)
         first_part[orig_idx] = (uint32_t)split_pool.count;
+
       part_count[orig_idx] += 1;
+
       if (!rm_vec_push(&split_pool, &item)) goto done;
     }
+
     comp_lo = comp_hi;
   }
 
@@ -3476,15 +3825,18 @@ static rm_status split_scene_tombstones(rmi_scene* ctx) {
    * rm_highlighter_items remain order-preserving across unrelated tombstones.
    */
   const rmi_scene_item* pool = split_pool.data;
+
   for (size_t orig = 0; orig < count; ++orig) {
     if (part_count[orig] == 0) {
       if (!rm_vec_push(&expanded, &items[orig])) goto done;
+
     } else {
       for (uint32_t k = 0; k < part_count[orig]; ++k) {
         if (!rm_vec_push(&expanded, &pool[first_part[orig] + k])) goto done;
       }
     }
   }
+
   rm_vec_free(&ctx->items);
   ctx->items = expanded;
   expanded = (rm_vec){0};
@@ -3561,6 +3913,7 @@ rm_status rmi_scene_read_blocks_ex(const uint8_t* data, size_t size,
   return status;
 }
 
+/* Run the block pass without collecting the flat map. */
 rm_status rmi_scene_read_blocks(const uint8_t* data, size_t size,
                                 rmi_scene* ctx, rm_error* out_error) {
   return rmi_scene_read_blocks_ex(data, size, false, ctx, out_error);

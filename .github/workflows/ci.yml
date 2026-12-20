@@ -193,7 +193,7 @@ jobs:
       # The same clang-format release on every machine; .clang-format-ignore
       # keeps generated and third-party files out.
       - run: python3 -m pip install clang-format==21.1.8
-      - run: git ls-files '*.c' '*.h' | xargs clang-format --dry-run --Werror
+      - run: git ls-files '*.c' '*.h' '*.cpp' '*.m' | xargs clang-format --dry-run --Werror
 
   arch-checks:
     name: Include and threading checks

@@ -15,20 +15,24 @@ static _Thread_local size_t rm_test_chain_calls = 0;
 static _Thread_local size_t rm_test_split_count = 0;
 static _Thread_local size_t rm_test_split_visits = 0;
 
+/* Reset the chain order call count and the split counters. */
 void rm_test_reset_chain_order_calls(void) {
   rm_test_chain_calls = 0;
   rm_test_split_count = 0;
   rm_test_split_visits = 0;
 }
 
+/* Return the number of chain order calls since the reset. */
 size_t rm_test_chain_order_calls(void) { return rm_test_chain_calls; }
 
+/* Return the number of fragments the last split produced. */
 size_t rm_test_split_output_count(void) { return rm_test_split_count; }
 
 void rm_test_set_split_output_count(size_t count) {
   rm_test_split_count = count;
 }
 
+/* Return the number of run visits made by splits since the reset. */
 size_t rm_test_run_split_visits(void) { return rm_test_split_visits; }
 #endif
 
@@ -39,15 +43,19 @@ uint64_t rmi_text_item_span(const text_item* item) {
   if (item->deleted != 0) return (uint64_t)item->deleted;
   if (item->opaque_span != 0) return item->opaque_span;
   if (item->has_marker) return 1;
+
   return item->text.length == 0 ? 0
                                 : (uint64_t)rm_utf8_scalar_count(
                                       item->text.bytes, item->text.length);
 }
 
+/* Order two ids by author, then by counter. */
 static int compare_positions(const void* a, const void* b) {
   const rm_crdt_id* x = a;
   const rm_crdt_id* y = b;
+
   if (x->author != y->author) return (int)x->author - (int)y->author;
+
   return (x->counter > y->counter) - (x->counter < y->counter);
 }
 
@@ -60,14 +68,19 @@ rm_status rm_split_text_runs_with_cuts(const text_item* rows, size_t count,
     text_item part = rows[i];
     part.source = i;
     uint64_t span = rmi_text_item_span(&part);
+
     if (span <= 1 || cut_count == 0) {
       if (parts->count >= max_parts) return RM_ERR_MALFORMED_PAGE;
       if (!rm_vec_push(parts, &part)) return RM_ERR_OUT_OF_MEMORY;
+
       continue;
     }
+
     size_t lo = 0, hi = cut_count;
+
     while (lo < hi) {
       size_t mid = lo + (hi - lo) / 2u;
+
       if (compare_positions(&cuts[mid], &part.id) <= 0)
         lo = mid + 1u;
       else
@@ -79,17 +92,21 @@ rm_status rm_split_text_runs_with_cuts(const text_item* rows, size_t count,
       rm_test_split_visits += 1u;
 #endif
       uint64_t length = cuts[lo].counter - part.id.counter;
+
       if (length >= span) break;
       if (length == 0) continue;
       if (parts->count >= max_parts) return RM_ERR_MALFORMED_PAGE;
+
       text_item prefix = part;
       prefix.fragment = part.fragment = true;
       prefix.right = cuts[lo];
+
       if (part.deleted == 0 && part.text.length != 0) {
         size_t byte = 0;
 
         for (uint64_t k = 0; k < length; ++k)
           byte = rm_utf8_next(part.text.bytes, part.text.length, byte, nullptr);
+
         prefix.text.length = byte;
         part.text.bytes += byte;
         part.text.length -= byte;
@@ -102,10 +119,12 @@ rm_status rm_split_text_runs_with_cuts(const text_item* rows, size_t count,
       }
 
       if (!rm_vec_push(parts, &prefix)) return RM_ERR_OUT_OF_MEMORY;
+
       part.id = part.left = cuts[lo];
       --part.left.counter;
       span -= length;
     }
+
     if (parts->count >= max_parts) return RM_ERR_MALFORMED_PAGE;
     if (!rm_vec_push(parts, &part)) return RM_ERR_OUT_OF_MEMORY;
   }
@@ -185,12 +204,14 @@ done:
   return status;
 }
 
+/* Split text rows into runs, returning false on failure. */
 bool rm_split_text_runs(const text_item* rows, size_t count, rm_vec* parts) {
   return rm_split_text_runs_checked(rows, count, parts) == RM_OK;
 }
 
 /* The order the text reads in */
 typedef struct text_key_ctx {
+  /* The text records being keyed. */
   const text_item* items;
 } text_key_ctx;
 
@@ -199,14 +220,22 @@ static rm_crdt_id text_left_key(size_t index, void* ctx) {
   return ((text_key_ctx*)ctx)->items[index].left;
 }
 
+/* The id of a record and the ids of its neighbours. */
 typedef struct neighbours {
+  /* The record's id and the ids of its left and right neighbours. */
   rm_crdt_id id, left, right;
 } neighbours;
 
+/* The records a neighbour lookup runs over, by position in the traversal order.
+ */
 typedef struct neighbour_ctx {
+  /* Record indices in traversal order. */
   const uint32_t* indices;
+  /* The text records, or null when scene items are walked. */
   const text_item* text;
+  /* The scene items, used when text is null. */
   const rmi_scene_item* scene;
+  /* Positions of ids inside split runs, or null. */
   const rm_idmap* run_positions;
 } neighbour_ctx;
 
@@ -214,21 +243,26 @@ typedef struct neighbour_ctx {
  * against the same traversal order so the two walks agree on ties. */
 static neighbours neighbours_at(const neighbour_ctx* ctx, size_t position) {
   size_t i = ctx->indices[position];
+
   if (ctx->text != nullptr) {
     const text_item* row = &ctx->text[i];
     return (neighbours){row->id, row->left, row->right};
   }
+
   const rmi_scene_item* item = &ctx->scene[i];
   return (neighbours){item->id, item->left, item->right};
 }
 
+/* Return the right neighbour of the record at traversal position i. */
 static rm_crdt_id neighbour_right(size_t i, void* opaque) {
   const neighbour_ctx* ctx = opaque;
   rm_crdt_id right = neighbours_at(ctx, i).right;
   uint64_t owner;
+
   if (ctx->run_positions != nullptr && !rm_crdt_equal(right, RM_CRDT_NONE) &&
       rm_idmap_get(ctx->run_positions, right, &owner))
     return neighbours_at(ctx, owner).id;
+
   return right;
 }
 
@@ -430,6 +464,7 @@ done:
  * author's stroke over the second's where the two cross. */
 static bool is_ordered_before(rm_crdt_id left, rm_crdt_id right) {
   if (left.counter != right.counter) return left.counter < right.counter;
+
   return left.author > right.author;
 }
 
@@ -442,6 +477,7 @@ static void sort_by_chain_rule(uint32_t* values, size_t count,
       size_t middle = start + width < count ? start + width : count;
       size_t end = start + 2 * width < count ? start + 2 * width : count;
       size_t left = start, right = middle, out = start;
+
       while (left < middle && right < end) {
         if (is_ordered_before(items[values[left]].id,
                               items[values[right]].id)) {
@@ -450,15 +486,21 @@ static void sort_by_chain_rule(uint32_t* values, size_t count,
           scratch[out++] = values[right++];
         }
       }
+
       while (left < middle) scratch[out++] = values[left++];
+
       while (right < end) scratch[out++] = values[right++];
     }
+
     memcpy(values, scratch, count * sizeof *values);
   }
 }
 
+/* The state a scene left-key lookup reads. */
 typedef struct scene_left_ctx {
+  /* The scene items. */
   const rmi_scene_item* items;
+  /* Position of each item in the ordering. */
   const uint32_t* positions;
 } scene_left_ctx;
 
@@ -595,19 +637,26 @@ bool rmi_tree_state_build(const rmi_tree_event* events, size_t event_count,
   rm_idmap_init(&out->placed_by);
   out->events = events;
   out->has_root_placements = false;
+
   for (size_t i = 0; i < event_count; i += 1) {
     const rmi_tree_event* event = &events[i];
+
     if (!event->in_tree) {
       if (!rm_idmap_set(&out->removed, event->node, 1)) return false;
+
       continue;
     }
+
     if (event->has_parent && rm_crdt_equal(event->parent, RM_CRDT_NONE)) {
       if (!rm_idmap_set(&out->removed, event->node, 1) ||
           !rm_idmap_set(&out->placed_by, event->node, i))
         return false;
+
       continue;
     }
+
     (void)rm_idmap_take(&out->removed, event->node, nullptr);
+
     if (event->has_parent && !rm_idmap_set(&out->placed_by, event->node, i))
       return false;
   }
@@ -615,6 +664,7 @@ bool rmi_tree_state_build(const rmi_tree_event* events, size_t event_count,
   size_t cursor = 0;
   rm_crdt_id node;
   uint64_t idx;
+
   while (rm_idmap_next(&out->placed_by, &cursor, &node, &idx)) {
     if (!rm_idmap_contains(&out->removed, node) &&
         rm_crdt_equal(events[idx].parent, RM_CRDT_ROOT)) {
@@ -622,6 +672,7 @@ bool rmi_tree_state_build(const rmi_tree_event* events, size_t event_count,
       break;
     }
   }
+
   return true;
 }
 
@@ -637,7 +688,9 @@ void rmi_tree_state_free(rmi_tree_state* tree) {
 bool rmi_tree_parent_of(const rmi_tree_state* tree, rm_crdt_id node,
                         rm_crdt_id* out) {
   uint64_t index;
+
   if (!rm_idmap_get(&tree->placed_by, node, &index)) return false;
+
   *out = tree->events[index].parent;
   return true;
 }
@@ -649,17 +702,21 @@ bool rmi_tree_parent_of(const rmi_tree_state* tree, rm_crdt_id node,
 bool rmi_tree_links(const rmi_tree_state* tree, rm_crdt_id parent,
                     rm_crdt_id child) {
   rm_crdt_id placed;
+
   if (tree->has_root_placements && rm_crdt_equal(parent, RM_CRDT_ROOT)) {
     return rmi_tree_parent_of(tree, child, &placed) &&
            rm_crdt_equal(placed, parent);
   }
+
   return !rmi_tree_parent_of(tree, child, &placed) ||
          rm_crdt_equal(placed, parent);
 }
 
 /* A node under its parent, as a group item or a tree record puts it. */
 typedef struct tree_link {
+  /* The parent node of the link. */
   rm_crdt_id parent;
+  /* The child node of the link. */
   rm_crdt_id child;
 } tree_link;
 
@@ -678,25 +735,35 @@ static bool collect_tree_links(const rmi_scene_item* items, size_t item_count,
                                rm_vec* unplaced_root) {
   for (size_t i = 0; i < item_count; i += 1) {
     if (items[i].deleted != 0 || items[i].kind != ITEM_GROUP) continue;
+
     if (tree->has_root_placements &&
         rm_crdt_equal(items[i].parent, RM_CRDT_ROOT) &&
         !rmi_tree_parent_of(tree, items[i].group, &(rm_crdt_id){0})) {
       if (collect_unplaced && !rm_vec_push(unplaced_root, &items[i].group))
         return false;
+
       continue;
     }
+
     if (!rmi_tree_links(tree, items[i].parent, items[i].group)) continue;
+
     tree_link link = {.parent = items[i].parent, .child = items[i].group};
+
     if (!rm_vec_push(links, &link)) return false;
   }
+
   size_t cursor = 0;
   rm_crdt_id node;
   uint64_t index;
+
   while (rm_idmap_next(&tree->placed_by, &cursor, &node, &index)) {
     if (rm_crdt_equal(tree->events[index].parent, RM_CRDT_NONE)) continue;
+
     tree_link link = {.parent = tree->events[index].parent, .child = node};
+
     if (!rm_vec_push(links, &link)) return false;
   }
+
   return true;
 }
 
@@ -706,14 +773,18 @@ static bool propagate_removed(const rm_grouping* children_of,
                               const rm_vec* links, const rm_idmap* keep,
                               rm_vec* queue, rm_idmap* removed) {
   const tree_link* all = links->data;
+
   while (queue->count > 0) {
     rm_crdt_id node = *(rm_crdt_id*)rm_vec_at(queue, queue->count - 1);
     queue->count -= 1;
     const uint32_t* children;
     size_t count;
+
     if (!rm_grouping_find(children_of, node, &children, &count)) continue;
+
     for (size_t k = 0; k < count; k += 1) {
       rm_crdt_id child = all[children[k]].child;
+
       if ((keep != nullptr && rm_idmap_contains(keep, child)) ||
           rm_idmap_contains(removed, child))
         continue;
@@ -721,6 +792,7 @@ static bool propagate_removed(const rm_grouping* children_of,
         return false;
     }
   }
+
   return true;
 }
 
@@ -730,6 +802,7 @@ bool rmi_tree_reachable_from_root(const rmi_scene_item* items,
                                   size_t item_count, const rmi_tree_state* tree,
                                   rm_idmap* out_reachable) {
   rm_idmap_init(out_reachable);
+
   if (rm_idmap_contains(&tree->removed, RM_CRDT_ROOT)) return true;
 
   bool ok = false;
@@ -744,15 +817,18 @@ bool rmi_tree_reachable_from_root(const rmi_scene_item* items,
     goto done;
 
   rm_crdt_id root = RM_CRDT_ROOT;
+
   if (!rm_idmap_set(out_reachable, root, 1) || !rm_vec_push(&queue, &root))
     goto done;
   if (!propagate_removed(&children_of, &links, &tree->removed, &queue,
                          out_reachable))
     goto done;
+
   ok = true;
 
 done:
   if (!ok) rm_idmap_free(out_reachable);
+
   rm_grouping_free(&children_of);
   rm_vec_free(&queue);
   rm_vec_free(&links);
@@ -785,18 +861,22 @@ bool rmi_removed_subtrees(const rmi_scene_item* items, size_t item_count,
   /* Compute surviving reachable nodes first (excluding explicitly removed or
    * hidden nodes), so shared children with another live parent survive. */
   rm_crdt_id root = RM_CRDT_ROOT;
+
   if (!rm_idmap_contains(&tree->removed, root)) {
     if (!rm_idmap_set(&reachable, root, 1) || !rm_vec_push(&live_queue, &root))
       goto done;
   }
+
   if (!tree->has_root_placements) {
     const tree_link* all = links.data;
+
     for (size_t k = 0; k < links.count; k += 1) {
       if (!rm_idmap_set(&has_parent, all[k].child, 1)) goto done;
     }
 
     for (size_t k = 0; k < links.count; k += 1) {
       rm_crdt_id p = all[k].parent;
+
       if (rm_idmap_contains(&has_parent, p) ||
           rm_idmap_contains(&tree->removed, p) ||
           rm_idmap_contains(&reachable, p))
@@ -805,6 +885,7 @@ bool rmi_removed_subtrees(const rmi_scene_item* items, size_t item_count,
         goto done;
     }
   }
+
   if (!propagate_removed(&children_of, &links, &tree->removed, &live_queue,
                          &reachable))
     goto done;
@@ -812,27 +893,33 @@ bool rmi_removed_subtrees(const rmi_scene_item* items, size_t item_count,
   size_t cursor = 0;
   rm_crdt_id node;
   uint64_t index;
+
   while (rm_idmap_next(&tree->removed, &cursor, &node, &index)) {
     if (!rm_vec_push(&queue, &node)) goto done;
   }
+
   if (!propagate_removed(&children_of, &links, &reachable, &queue,
                          &tree->removed))
     goto done;
 
   if (tree->has_root_placements && unplaced_root.count > 0) {
     const rm_crdt_id* cands = unplaced_root.data;
+
     for (size_t u = 0; u < unplaced_root.count; u += 1) {
       rm_crdt_id g = cands[u];
+
       if (rm_idmap_contains(&reachable, g) ||
           rm_idmap_contains(&tree->removed, g))
         continue;
       if (!rm_idmap_set(&tree->removed, g, 1) || !rm_vec_push(&queue, &g))
         goto done;
     }
+
     if (!propagate_removed(&children_of, &links, &reachable, &queue,
                            &tree->removed))
       goto done;
   }
+
   ok = true;
 
 done:
