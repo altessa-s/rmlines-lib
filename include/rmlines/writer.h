@@ -102,9 +102,10 @@ typedef struct rm_draft_stroke {
    * `RM_TOOL_SHADER`). */
   bool has_argb;
   uint32_t argb;
-  /* `thicknessScale` — for highlighters `1.0` or the value a tablet writes
-   * (Paper Pro 1.2289995, Paper Pure 1.4180763, Paper Pro Move 1.9663551, as
-   * exact doubles); `1.0`, `2.0`, or `3.0` for other tools. */
+  /* `thicknessScale` — `1.0`, `2.0` or `3.0`, or the value a tablet writes:
+   * the size setting times its model's base (Paper Pro 1.2289995, Paper Pure
+   * 1.4180763, Paper Pro Move 1.9663551), as the exact doubles firmware
+   * 3.30.0.120 writes. Highlighters take `1.0` or a base only. */
   double thickness;
   const rm_draft_point* points;
   size_t point_count;

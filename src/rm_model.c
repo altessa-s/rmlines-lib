@@ -129,21 +129,31 @@ bool rmi_pen_color_valid(rm_pen_color color) {
          (int32_t)color <= (int32_t)RM_COLOR_HIGHLIGHTER_GRAY;
 }
 
-/* Highlighter thickness as the tablets write it on firmware 3.30.0.120: the
- * highlighter has no size menu and records its model's base scale — Paper Pro
- * 1.2289995, Paper Pure 1.4180763, Paper Pro Move 1.9663551 (device captures,
- * 2026-12-20). 1.0 stays valid for pages made by other writers. */
-static const double kHighlighterThickness[] = {
-    1.0, 1.2289994955062866, 1.4180762767791748, 1.9663550853729248};
+/* thicknessScale as the tablets write it on firmware 3.30.0.120: the size
+ * setting (1, 2, 3) times a per-model base, computed in float32 — Paper Pro
+ * 1.2289995, Paper Pure 1.4180763, Paper Pro Move 1.9663551. Every stroke of a
+ * device carries one of exactly three values (device captures, 2026-12-20).
+ * The highlighter has no size menu and writes the base alone. Plain 1.0, 2.0
+ * and 3.0 stay valid for pages made by older firmware and other writers. */
+static const double kDeviceBase[] = {1.2289994955062866, 1.4180762767791748,
+                                     1.9663550853729248};
+static const double kDeviceDouble[] = {2.4579989910125732, 2.8361525535583496,
+                                       3.9327101707458496};
+static const double kDeviceTriple[] = {3.6869983673095703, 4.2542290687561035,
+                                       5.8990654945373535};
+
+static bool in_list(const double* list, size_t count, double value) {
+  for (size_t i = 0; i < count; ++i)
+    if (value == list[i]) return true;
+  return false;
+}
 
 bool rmi_pen_thickness_valid(rm_pen_tool tool, double thickness) {
-  if (rm_pen_tool_is_highlighter(tool)) {
-    for (size_t i = 0;
-         i < sizeof kHighlighterThickness / sizeof *kHighlighterThickness; ++i)
-      if (thickness == kHighlighterThickness[i]) return true;
-    return false;
-  }
-  return thickness == 1.0 || thickness == 2.0 || thickness == 3.0;
+  if (thickness == 1.0 || in_list(kDeviceBase, 3, thickness)) return true;
+  if (rm_pen_tool_is_highlighter(tool)) return false;
+  return thickness == 2.0 || thickness == 3.0 ||
+         in_list(kDeviceDouble, 3, thickness) ||
+         in_list(kDeviceTriple, 3, thickness);
 }
 
 /* The custom-colour slot needs a colour value. Ordinary palette entries and
