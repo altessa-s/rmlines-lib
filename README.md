@@ -207,6 +207,9 @@ type metrics and templates belong to a renderer: they are measurements of a pict
 opens with hold nothing to draw and are not a loss. Erased items keep their place in the CRDT chain and are not a loss either — but an item whose value
 is there and will not read (an image on three corners, a group link of the wrong type) is a loss, not an erasure, and is counted and logged as one.
 
+Repeated RootText blocks contribute to one text sequence. Conflicting roots add one to `skipped_blocks` and prevent editing.
+On consistent pages with multiple roots, text changes return `RM_ERR_UNVERIFIED`.
+
 **A place, not a shift.** Handwriting anchored to typed text is fastened to a character. Turning that into coordinates takes a font and a column width,
 both of which belong to drawing, so `rm_text_anchor` travels as a paragraph and an offset until then — counted in **Unicode scalars**, the way the file
 numbers characters.
@@ -260,5 +263,8 @@ developers who documented the format, among them [rmscene](https://github.com/ri
 
 MIT — see [LICENSE](LICENSE). The sample corpus under `tests/fixtures/v6-samples/` comes from
 [remarkable_rust](https://github.com/hiteshjoshi/remarkable_rust) and carries its own licence beside it.
+The 17 repeated-root captures in `tests/fixtures/weft/` come from
+[Weft](https://github.com/bxff/weft/blob/5667c84176/device/revisions/tests/fixtures/repeated-roots.json)
+and carry the [Weft MIT licence](tests/fixtures/weft/LICENSE).
 
 reMarkable is a trademark of reMarkable AS. This project is not affiliated with, endorsed by or sponsored by reMarkable AS.
