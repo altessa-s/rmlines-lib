@@ -118,6 +118,11 @@ typedef struct rmi_scene_event {
   rmi_item_kind kind;
 } rmi_scene_event;
 
+typedef struct rmi_author_id {
+  uint16_t author;
+  uint8_t uuid[16];
+} rmi_author_id;
+
 typedef struct rmi_scene {
   rm_arena* arena;
   rm_reader reader;
@@ -148,6 +153,10 @@ typedef struct rmi_scene {
 
   bool has_text;
   bool collect_flat_map;
+
+  /* The AuthorIds table (rmi_author_id), in block order. Orders the chains
+   * of independent text roots. */
+  rm_vec author_ids;
   rmi_text_layout text;
 
   /* Two reasons for skipping, not one. Mixed into a single counter they hide

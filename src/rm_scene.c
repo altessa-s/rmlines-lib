@@ -1946,21 +1946,226 @@ done:
   return status;
 }
 
+/* The place of a record that starts a chain across independent roots:
+ * its author's UUID from the page's AuthorIds table (an author missing from
+ * the table first), then its counter, then its file position. Paper Pro Move
+ * 3.30 reads such chains in this order whatever the order of their roots in
+ * the file. */
+typedef struct chain_head {
+  const uint8_t* uuid; /* null for an author the table does not name */
+  uint64_t counter;
+  size_t row;
+} chain_head;
+
+static int compare_chain_heads(const void* a, const void* b) {
+  const chain_head* x = a;
+  const chain_head* y = b;
+  if (!x->uuid != !y->uuid) return x->uuid ? 1 : -1;
+  if (x->uuid) {
+    int c = memcmp(x->uuid, y->uuid, 16);
+    if (c) return c;
+  }
+  if (x->counter != y->counter) return x->counter < y->counter ? -1 : 1;
+  if (x->row != y->row) return x->row < y->row ? -1 : 1;
+  return 0;
+}
+
+typedef struct root_range {
+  uint8_t author;
+  uint64_t first, last;
+  size_t root;
+} root_range;
+
+static int compare_root_ranges(const void* a, const void* b) {
+  const root_range* x = a;
+  const root_range* y = b;
+  if (x->author != y->author) return x->author < y->author ? -1 : 1;
+  if (x->first != y->first) return x->first < y->first ? -1 : 1;
+  return 0;
+}
+
+/* The root holding identifier `id` among `ranges` sorted by start, or
+ * SIZE_MAX when none does. */
+static size_t root_holding(const root_range* ranges, size_t count,
+                           rm_crdt_id id) {
+  size_t lo = 0, hi = count;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    const root_range* r = &ranges[mid];
+    if (r->author < id.author ||
+        (r->author == id.author && r->first <= id.counter))
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  if (lo == 0) return SIZE_MAX;
+  const root_range* r = &ranges[lo - 1];
+  return r->author == id.author && id.counter <= r->last ? r->root : SIZE_MAX;
+}
+
+/* Whether the roots are independent: no identifier range shared between
+ * two roots and no neighbour link from one root into another. Only such
+ * roots are reordered; overlapping ones are revisions of one text and keep
+ * their file order. Sets *out_ok false when out of memory. */
+static bool roots_are_disjoint(const text_item* rows, size_t count,
+                               bool* out_ok) {
+  *out_ok = true;
+  root_range* ranges = calloc(count ? count : 1, sizeof *ranges);
+  if (!ranges) {
+    *out_ok = false;
+    return false;
+  }
+  for (size_t i = 0; i < count; i++) {
+    ranges[i] = (root_range){
+        .author = rows[i].id.author,
+        .first = rows[i].id.counter,
+        .last = rmi_span_last(rows[i].id.counter, rmi_text_item_span(&rows[i])),
+        .root = rows[i].source};
+  }
+  qsort(ranges, count, sizeof *ranges, compare_root_ranges);
+  bool disjoint = true;
+  for (size_t i = 1; i < count && disjoint; i++) {
+    const root_range* a = &ranges[i - 1];
+    const root_range* b = &ranges[i];
+    if (a->author == b->author && b->first <= a->last) disjoint = false;
+  }
+  for (size_t i = 0; i < count && disjoint; i++) {
+    const rm_crdt_id links[2] = {rows[i].left, rows[i].right};
+    for (size_t k = 0; k < 2 && disjoint; k++) {
+      if (rm_crdt_equal(links[k], RM_CRDT_NONE)) continue;
+      size_t owner = root_holding(ranges, count, links[k]);
+      if (owner != rows[i].source) disjoint = false;
+    }
+  }
+  free(ranges);
+  return disjoint;
+}
+
+/* Independent roots read as one sequence, the way Paper Pro Move 3.30 shows
+ * them. A record whose counter is below that of its left neighbour cannot
+ * have been typed after it, and the tablet drops it; a record left after a
+ * dropped one starts a chain of its own. Chains start in chain_head order and
+ * each record still follows its neighbour. Returns the rows to compose, with
+ * the chain heads first, or null when the roots are not independent
+ * (*out_ok stays true) or memory ran out (*out_ok false). The caller frees
+ * the result. */
+static text_item* rows_for_independent_roots(const rmi_scene* ctx,
+                                             const text_roots* roots,
+                                             size_t* out_count, bool* out_ok) {
+  const text_item* rows = roots->rows.data;
+  size_t count = roots->rows.count;
+  if (!roots_are_disjoint(rows, count, out_ok)) return nullptr;
+  bool* dropped = calloc(count ? count : 1, sizeof *dropped);
+  root_range* ranges = calloc(count ? count : 1, sizeof *ranges);
+  chain_head* heads = calloc(count ? count : 1, sizeof *heads);
+  text_item* out = calloc(count ? count : 1, sizeof *out);
+  if (!dropped || !ranges || !heads || !out) {
+    free(dropped);
+    free(ranges);
+    free(heads);
+    free(out);
+    *out_ok = false;
+    return nullptr;
+  }
+  /* Ranges keyed by row here, not by root, to find a neighbour's row. */
+  for (size_t i = 0; i < count; i++) {
+    ranges[i] = (root_range){
+        .author = rows[i].id.author,
+        .first = rows[i].id.counter,
+        .last = rmi_span_last(rows[i].id.counter, rmi_text_item_span(&rows[i])),
+        .root = i};
+    dropped[i] = !rm_crdt_equal(rows[i].left, RM_CRDT_NONE) &&
+                 rows[i].id.counter < rows[i].left.counter;
+  }
+  qsort(ranges, count, sizeof *ranges, compare_root_ranges);
+
+  /* Only what the captures show: two or more roots with records, no right
+   * links, no empty records, and each drop a single record of the same
+   * author as its neighbour, which starts a chain. Anything else keeps the file
+   * order. */
+  size_t populated = 0;
+  bool covered = true;
+  for (size_t i = 0; i < count && covered; i++) {
+    if (i == 0 || rows[i].source != rows[i - 1].source) populated++;
+    if (!rm_crdt_equal(rows[i].right, RM_CRDT_NONE) ||
+        rmi_text_item_span(&rows[i]) == 0)
+      covered = false;
+    if (covered && dropped[i]) {
+      size_t owner = root_holding(ranges, count, rows[i].left);
+      /* The neighbour must start its chain: then no cycle runs through
+       * the drop, and the composition still sees any other one. */
+      if (owner == SIZE_MAX || dropped[owner] ||
+          !rm_crdt_equal(rows[owner].left, RM_CRDT_NONE) ||
+          rows[i].left.author != rows[i].id.author)
+        covered = false;
+    }
+  }
+  if (!covered || populated < 2) {
+    free(dropped);
+    free(ranges);
+    free(heads);
+    free(out);
+    return nullptr;
+  }
+  size_t head_count = 0, written = 0;
+  for (size_t i = 0; i < count; i++) {
+    if (dropped[i]) continue;
+    bool head = rm_crdt_equal(rows[i].left, RM_CRDT_NONE);
+    if (!head) {
+      size_t owner = root_holding(ranges, count, rows[i].left);
+      head = owner == SIZE_MAX || dropped[owner];
+    }
+    if (!head) continue;
+    const rmi_author_id* known = ctx->author_ids.data;
+    const uint8_t* uuid = nullptr;
+    for (size_t k = 0; k < ctx->author_ids.count && !uuid; k++)
+      if (known[k].author == rows[i].id.author) uuid = known[k].uuid;
+    heads[head_count++] =
+        (chain_head){.uuid = uuid, .counter = rows[i].id.counter, .row = i};
+  }
+  qsort(heads, head_count, sizeof *heads, compare_chain_heads);
+  for (size_t h = 0; h < head_count; h++) {
+    out[written] = rows[heads[h].row];
+    out[written++].left = RM_CRDT_NONE;
+  }
+  for (size_t i = 0; i < count; i++) {
+    if (dropped[i] || rm_crdt_equal(rows[i].left, RM_CRDT_NONE)) continue;
+    size_t owner = root_holding(ranges, count, rows[i].left);
+    if (owner == SIZE_MAX || dropped[owner]) continue; /* a head, above */
+    out[written++] = rows[i];
+  }
+  free(dropped);
+  free(ranges);
+  free(heads);
+  *out_count = written;
+  return out;
+}
+
 static rm_status compose_roots(rmi_scene* ctx, const text_roots* roots) {
   if (!ctx->has_text) return RM_OK;
   rm_vec parts;
   rm_vec_init(&parts, sizeof(text_item));
   bool repeated = roots->count > 1, conflict = false;
   uint64_t* row_ends = nullptr;
+  const text_item* rows = roots->rows.data;
+  size_t row_count = roots->rows.count;
+  text_item* sorted = nullptr;
   if (repeated && roots->rows.count) {
     row_ends = calloc(roots->rows.count, sizeof *row_ends);
-    if (!row_ends) return RM_ERR_OUT_OF_MEMORY;
+    bool ok = row_ends != nullptr;
+    if (ok) sorted = rows_for_independent_roots(ctx, roots, &row_count, &ok);
+    if (!ok) {
+      free(row_ends);
+      free(sorted);
+      return RM_ERR_OUT_OF_MEMORY;
+    }
+    if (sorted) rows = sorted;
   }
-  rm_status status = rmi_split_root_runs(roots->rows.data, roots->rows.count,
-                                         row_ends, &parts);
+  rm_status status = rmi_split_root_runs(rows, row_count, row_ends, &parts);
   if (status == RM_OK && repeated)
-    status = merge_root_parts(roots->rows.data, row_ends, &parts, &conflict);
+    status = merge_root_parts(rows, row_ends, &parts, &conflict);
   free(row_ends);
+  free(sorted);
   if (status == RM_OK)
     status = compose(parts.data, parts.count, ctx->collect_flat_map, &ctx->text,
                      repeated ? &conflict : nullptr);
@@ -1971,6 +2176,45 @@ static rm_status compose_roots(rmi_scene* ctx, const text_roots* roots) {
     ctx->has_text = false;
   }
   if (status != RM_OK || conflict) ctx->other_blocks++;
+  return RM_OK;
+}
+
+/* `0x09` AuthorIds: each entry, field 0, a UUID against a page author
+ * index. Read for the order of independent text roots; best effort, it only
+ * fails out of memory, and an entry it cannot read leaves that author
+ * unnamed. A later entry for an index replaces an earlier one. */
+static rm_status parse_author_ids(rmi_scene* ctx, rm_reader* reader,
+                                  size_t end) {
+  uint64_t count;
+  if (rm_read_varuint(reader, &count) != RM_OK) return RM_OK;
+  for (uint64_t n = 0; n < count && reader->offset < end; n++) {
+    uint32_t index, length;
+    uint8_t type;
+    size_t sub_end;
+    if (rm_read_tag(reader, &index, &type) != RM_OK || type != RM_TAG_LENGTH4 ||
+        rm_read_u32(reader, &length) != RM_OK ||
+        !rm_fits_within(reader, length, end, &sub_end))
+      return RM_OK;
+    rm_reader entry = *reader;
+    entry.size = sub_end;
+    reader->offset = sub_end;
+    if (index != 0) continue;
+    uint64_t size;
+    const uint8_t* uuid;
+    rmi_author_id id;
+    if (rm_read_varuint(&entry, &size) != RM_OK || size != 16 ||
+        rm_read_bytes(&entry, 16, &uuid) != RM_OK ||
+        rm_read_u16(&entry, &id.author) != RM_OK || id.author > UINT8_MAX)
+      continue;
+    memcpy(id.uuid, uuid, 16);
+    rmi_author_id* known = ctx->author_ids.data;
+    size_t k = 0;
+    while (k < ctx->author_ids.count && known[k].author != id.author) k++;
+    if (k < ctx->author_ids.count)
+      known[k] = id;
+    else if (!rm_vec_push(&ctx->author_ids, &id))
+      return RM_ERR_OUT_OF_MEMORY;
+  }
   return RM_OK;
 }
 
@@ -2562,6 +2806,7 @@ void rmi_scene_free_scratch(rmi_scene* ctx) {
   rm_idmap_free(&ctx->hidden_nodes);
   rm_idmap_free(&ctx->visibility_of_node);
   rm_vec_free(&ctx->visibility_stamps);
+  rm_vec_free(&ctx->author_ids);
   if (ctx->has_text) layout_free(&ctx->text);
 }
 
@@ -2821,6 +3066,8 @@ static rm_status parse_blocks(rmi_scene* ctx, text_roots* roots,
        * as loss — counted, they would put three on every page and a
        * hundred-page notebook would report three hundred phantom losses. */
       case RM_BLOCK_AUTHOR_IDS:
+        RM_TRY(parse_author_ids(ctx, &inner, block_end));
+        break;
       case RM_BLOCK_MIGRATION_INFO:
       case RM_BLOCK_PAGE_INFO:
         /* The other three of the service quartet. Stepped over by length on
@@ -3118,6 +3365,7 @@ rm_status rmi_scene_read_blocks_ex(const uint8_t* data, size_t size,
   rm_idmap_init(&ctx->hidden_nodes);
   rm_idmap_init(&ctx->visibility_of_node);
   rm_vec_init(&ctx->visibility_stamps, sizeof(rm_crdt_id));
+  rm_vec_init(&ctx->author_ids, sizeof(rmi_author_id));
 
   text_roots roots = {0};
   rm_status status = parse_blocks(ctx, &roots, out_error);
