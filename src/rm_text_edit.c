@@ -107,17 +107,12 @@ static bool suffix_contains_bounded_rows(rm_reader list, size_t list_end) {
   return false;
 }
 
-/* Keep each raw row alongside its decoded text. An edit outside that row can
- * then copy its original bytes, including fields this library has never seen.
- *
- * A root without lists, items or rows is not an error: the flags say which
- * containers exist and the rewrite creates the rest. A row list that will not
- * read where the page reader expects one is RM_ERR_MALFORMED_PAGE. */
-static rm_status load_rows(text_rows* t, rm_reader root) {
-  t->root = root;
-  RM_TRY(rm_skip_crdt(&root, 1));
-  /* Find the lists (tag 2) among the root's fields. Four-byte fields are
-   * stepped over; anything else ends the walk where the reader stops. */
+/* Find the lists (tag 2) among the root's fields, which `root` reads from
+ * just past the root's ID. Four-byte fields are stepped over; anything else
+ * ends the walk where the reader stops. A lists field whose length runs past
+ * the root is RM_ERR_MALFORMED_PAGE; no lists at all is not an error, and
+ * `lists_start` is then where a new lists field would go. */
+static rm_status find_lists_start(text_rows* t, rm_reader root) {
   t->lists_start = root.offset;
 
   while (root.offset < root.size) {
@@ -167,10 +162,81 @@ static rm_status load_rows(text_rows* t, rm_reader root) {
     root.offset = sub_end;
   }
 
-  if (!t->has_lists) {
-    t->lists_start = root.offset;
+  if (!t->has_lists) t->lists_start = root.offset;
+
+  return RM_OK;
+}
+
+/* What the row loop of `load_rows` gathers, one entry per decoded row in
+ * each list. */
+typedef struct row_lists {
+  /* Each row's original bytes, as a reader over the row list (`rm_reader`). */
+  rm_vec raw;
+  /* Each row decoded (`text_item`). */
+  rm_vec records;
+  /* Whether each row carries bytes past its known value (`uint8_t`). */
+  rm_vec suffixes;
+} row_lists;
+
+/* Read the next row of `rows` into `lists`. `*out_done` is set, with RM_OK,
+ * when the list ends — at its end, or at an extension, which marks the rows
+ * as stopped early. A truncated envelope or a row that will not decode is
+ * RM_ERR_MALFORMED_PAGE. */
+static rm_status read_row(text_rows* t, rm_reader* rows, row_lists* lists,
+                          bool* out_done) {
+  size_t row_start = rows->offset;
+  rm_reader raw_row = {0};
+  rmi_row_envelope_status env =
+      rmi_next_text_row_envelope(rows, rows->size, &row_start, &raw_row);
+  *out_done = true;
+
+  if (env == RM_ROW_EOF) {
+    t->rows_suffix_start = rows->size;
     return RM_OK;
   }
+
+  if (env == RM_ROW_SHORT_PREFIX) return RM_ERR_MALFORMED_PAGE;
+
+  if (env == RM_ROW_STOP) {
+    rows->offset = row_start;
+    t->rows_suffix_start = row_start;
+    t->stopped_early = true;
+    return RM_OK;
+  }
+
+  text_item item;
+  bool has_suf = false;
+  rm_status status = row_value(raw_row, &item, t->arena, &has_suf);
+
+  if (status != RM_OK)
+    return status == RM_ERR_OUT_OF_MEMORY ? status : RM_ERR_MALFORMED_PAGE;
+
+  uint8_t suf_u8 = has_suf ? 1u : 0u;
+  rm_reader raw_wire = {
+      .data = rows->data, .offset = row_start, .size = rows->offset};
+
+  if (!rm_vec_push(&lists->raw, &raw_wire) ||
+      !rm_vec_push(&lists->records, &item) ||
+      !rm_vec_push(&lists->suffixes, &suf_u8))
+    return RM_ERR_OUT_OF_MEMORY;
+
+  t->decoded_count += 1u;
+  *out_done = false;
+  return RM_OK;
+}
+
+/* Keep each raw row alongside its decoded text. An edit outside that row can
+ * then copy its original bytes, including fields this library has never seen.
+ *
+ * A root without lists, items or rows is not an error: the flags say which
+ * containers exist and the rewrite creates the rest. A row list that will not
+ * read where the page reader expects one is RM_ERR_MALFORMED_PAGE. */
+static rm_status load_rows(text_rows* t, rm_reader root) {
+  t->root = root;
+  RM_TRY(rm_skip_crdt(&root, 1));
+  RM_TRY(find_lists_start(t, root));
+
+  if (!t->has_lists) return RM_OK;
 
   rm_reader lists = t->lists;
   t->items_start = lists.offset;
@@ -194,60 +260,21 @@ static rm_status load_rows(text_rows* t, rm_reader root) {
   if (rm_read_count(&rows, &t->declared_count) != RM_OK)
     return RM_ERR_MALFORMED_PAGE;
 
-  rm_vec raw_vec, rec_vec, suf_vec;
-  rm_vec_init(&raw_vec, sizeof(rm_reader));
-  rm_vec_init(&rec_vec, sizeof(text_item));
-  rm_vec_init(&suf_vec, sizeof(uint8_t));
+  row_lists read;
+  rm_vec_init(&read.raw, sizeof(rm_reader));
+  rm_vec_init(&read.records, sizeof(text_item));
+  rm_vec_init(&read.suffixes, sizeof(uint8_t));
   t->arena = rm_arena_create();
 
   if (!t->arena) return RM_ERR_OUT_OF_MEMORY;
 
   rm_status status = RM_OK;
+  bool done = false;
 
-  for (size_t i = 0; i < t->declared_count; ++i) {
-    size_t row_start = rows.offset;
-    rm_reader raw_row = {0};
-    rmi_row_envelope_status env =
-        rmi_next_text_row_envelope(&rows, rows.size, &row_start, &raw_row);
+  for (size_t i = 0; i < t->declared_count && !done; ++i) {
+    status = read_row(t, &rows, &read, &done);
 
-    if (env == RM_ROW_EOF) {
-      t->rows_suffix_start = rows.size;
-      break;
-    }
-
-    if (env == RM_ROW_SHORT_PREFIX) {
-      status = RM_ERR_MALFORMED_PAGE;
-      goto done_vecs;
-    }
-
-    if (env == RM_ROW_STOP) {
-      rows.offset = row_start;
-      t->rows_suffix_start = row_start;
-      t->stopped_early = true;
-      break;
-    }
-
-    text_item item;
-    bool has_suf = false;
-    status = row_value(raw_row, &item, t->arena, &has_suf);
-
-    if (status != RM_OK) {
-      if (status != RM_ERR_OUT_OF_MEMORY) status = RM_ERR_MALFORMED_PAGE;
-
-      goto done_vecs;
-    }
-
-    uint8_t suf_u8 = has_suf ? 1u : 0u;
-    rm_reader raw_wire = {
-        .data = rows.data, .offset = row_start, .size = rows.offset};
-
-    if (!rm_vec_push(&raw_vec, &raw_wire) || !rm_vec_push(&rec_vec, &item) ||
-        !rm_vec_push(&suf_vec, &suf_u8)) {
-      status = RM_ERR_OUT_OF_MEMORY;
-      goto done_vecs;
-    }
-
-    t->decoded_count += 1u;
+    if (status != RM_OK) goto done_vecs;
   }
 
   /* When readable rows follow an extension, they still count towards the
@@ -267,17 +294,18 @@ static rm_status load_rows(text_rows* t, rm_reader root) {
    * itself between any two characters. */
   rm_vec parts;
   rm_vec_init(&parts, sizeof(text_item));
-  status = rm_split_text_runs_checked(rec_vec.data, rec_vec.count, &parts);
+  status =
+      rm_split_text_runs_checked(read.records.data, read.records.count, &parts);
 
   if (status != RM_OK) {
     rm_vec_free(&parts);
     goto done_vecs;
   }
 
-  t->raw = raw_vec.data;
-  raw_vec.data = nullptr;
+  t->raw = read.raw.data;
+  read.raw.data = nullptr;
   t->has_value_suffix =
-      calloc(suf_vec.count ? suf_vec.count : 1u, sizeof(bool));
+      calloc(read.suffixes.count ? read.suffixes.count : 1u, sizeof(bool));
 
   if (!t->has_value_suffix) {
     rm_vec_free(&parts);
@@ -285,9 +313,9 @@ static rm_status load_rows(text_rows* t, rm_reader root) {
     goto done_vecs;
   }
 
-  const uint8_t* sufs = suf_vec.data;
+  const uint8_t* sufs = read.suffixes.data;
 
-  for (size_t i = 0; i < suf_vec.count; ++i)
+  for (size_t i = 0; i < read.suffixes.count; ++i)
     t->has_value_suffix[i] = sufs[i] != 0;
 
   t->records = parts.data;
@@ -298,9 +326,9 @@ static rm_status load_rows(text_rows* t, rm_reader root) {
   }
 
 done_vecs:
-  rm_vec_free(&raw_vec);
-  rm_vec_free(&rec_vec);
-  rm_vec_free(&suf_vec);
+  rm_vec_free(&read.raw);
+  rm_vec_free(&read.records);
+  rm_vec_free(&read.suffixes);
   return status;
 }
 
