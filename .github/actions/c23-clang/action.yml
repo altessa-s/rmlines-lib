@@ -7,8 +7,7 @@ description: >
   Installs a clang new enough for this library on an Ubuntu runner and
   exports it as CC. The clang the runner ships — 18 on Ubuntu 24.04 — reads
   `constexpr` as an unknown type name; the keyword arrived in clang 19, and
-  the identifier ranges the writer hands out are checked against each other
-  with it in `static_assert`, where nothing weaker will do.
+  the library's headers and sources use it for their C23 constants.
 inputs:
   version:
     description: The major version of LLVM to install.
