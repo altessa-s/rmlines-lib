@@ -372,6 +372,13 @@ bool rmi_scene_group_by_parent(const rmi_scene_item* items, size_t count,
 rm_status rmi_scene_read_blocks_ex(const uint8_t* data, size_t size,
                                    bool collect_flat_map, rmi_scene* ctx,
                                    rm_error* out_error);
+/* Cut every multi-ID scene tombstone into virtual tombstones at the IDs the
+ * other items name as neighbours, keeping the items in file order. Lives in
+ * rm_scene_split.c. */
+rm_status rmi_scene_split_tombstones(rmi_scene* ctx);
+/* Count a part of the page that would not read as a skipped block and keep
+ * `reason` as its detail for the log. */
+void rmi_scene_note_unread(rmi_scene* ctx, const char* reason);
 /* Run the block pass without collecting the flat map. */
 rm_status rmi_scene_read_blocks(const uint8_t* data, size_t size,
                                 rmi_scene* ctx, rm_error* out_error);

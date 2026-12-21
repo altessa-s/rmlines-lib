@@ -164,6 +164,14 @@ static rm_status malformed(rmi_scene* ctx, const char* format, ...) {
   return RM_ERR_MALFORMED_PAGE;
 }
 
+/* Count a part of the page that would not read as one more skipped block,
+ * with `reason` kept for the log as the block's detail. */
+void rmi_scene_note_unread(rmi_scene* ctx, const char* reason) {
+  ctx->other_blocks += 1u;
+  (void)malformed(ctx, "%s", reason);
+  ctx_note_failure(ctx, RM_ERR_MALFORMED_PAGE);
+}
+
 /* Keep the preamble when there is nothing to draw. Neighbours can still name
  * this position, and the deleted length says whether anything was erased. */
 static rmi_scene_item item_tombstone(const rm_item_preamble* preamble) {
@@ -2912,6 +2920,112 @@ static uint32_t* children_in_chain_order(const scene_walk* walk,
   return rmi_chain_order(children, count, walk->items, out_count);
 }
 
+/* Put `node` on top of the walk's stack with its children in chain order and
+ * none of them visited yet. False, with the walk marked failed, when the
+ * children or the frame could not be allocated; nothing is left to free. */
+static bool push_walk_frame(scene_walk* walk, rm_vec* stack, rm_crdt_id node) {
+  walk_frame frame = {.node = node, .next = 0};
+  frame.children = children_in_chain_order(walk, node, &frame.child_count);
+
+  if (frame.children == nullptr || !rm_vec_push(stack, &frame)) {
+    free(frame.children);
+    walk->failed = true;
+    return false;
+  }
+
+  return true;
+}
+
+/* Append the stroke at `index` to the drawing order under `parent`. */
+static void place_stroke(scene_walk* walk, rm_crdt_id parent, uint32_t index) {
+  rmi_ordered_stroke entry = {.item = index, .parent = parent};
+
+  if (!rm_vec_push(&walk->strokes, &entry)) walk->failed = true;
+
+  push_scene_event(walk, parent, walk->items[index].id, ITEM_STROKE);
+}
+
+/* Append the image at `index` under `parent`. Its place in the sequence
+ * travels as the number of strokes before it: the z-order is the sequence. */
+static void place_image(scene_walk* walk, rm_crdt_id parent, uint32_t index) {
+  rmi_placed_image entry = {
+      .item = index,
+      .strokes_before = walk->strokes.count,
+      .parent = parent,
+  };
+
+  if (!rm_vec_push(&walk->images, &entry)) walk->failed = true;
+
+  push_scene_event(walk, parent, walk->items[index].id, ITEM_IMAGE);
+}
+
+/* Append the highlight at `index` under `parent`. */
+static void place_glyph(scene_walk* walk, rm_crdt_id parent, uint32_t index) {
+  if (!rm_vec_push(walk->glyphs, &walk->items[index].glyph))
+    walk->failed = true;
+
+  push_scene_event(walk, parent, walk->items[index].id, ITEM_GLYPH);
+}
+
+/* Enter the group item at `index` under `parent`: push its child node onto
+ * the stack so the walk goes down into it next. True when the walk should
+ * turn to the top of the stack, which is also the case when the push failed
+ * and the walk is marked failed; false when the group is skipped — a stale
+ * link, a removed child, a node already entered — and the parent's next
+ * child comes next. */
+static bool enter_group(scene_walk* walk, rm_vec* stack, rm_crdt_id parent,
+                        uint32_t index) {
+  rm_crdt_id child = walk->items[index].group;
+
+  /* A stale link: the child is drawn, if at all, from its present parent. */
+  if (!rmi_tree_links(walk->tree, parent, child)) return false;
+  if (rm_idmap_contains(&walk->tree->removed, child)) return false;
+  if (rm_idmap_contains(&walk->visited_nodes, child)) return false;
+
+  if (!rm_idmap_set(&walk->visited_nodes, child, 1)) {
+    walk->failed = true;
+    return false;
+  }
+
+  push_scene_event(walk, parent, walk->items[index].id, ITEM_GROUP);
+
+  /* The parent stays on the stack with its place kept, and the child goes on
+   * top of it: that is what "depth first" is once the call stack is not doing
+   * the remembering. */
+  (void)push_walk_frame(walk, stack, child);
+  return true;
+}
+
+/* Visit the child item at `index` of `parent`, once: a deleted item is
+ * marked placed and dropped, anything else is placed by its kind. True when
+ * a group was entered and the walk must turn to the top of the stack. */
+static bool visit_child(scene_walk* walk, rm_vec* stack, rm_crdt_id parent,
+                        uint32_t index) {
+  if (walk->placed[index]) return false;
+
+  walk->placed[index] = true;
+
+  if (walk->items[index].deleted != 0) return false;
+
+  switch (walk->items[index].kind) {
+    case ITEM_STROKE:
+      place_stroke(walk, parent, index);
+      return false;
+    case ITEM_GROUP:
+      return enter_group(walk, stack, parent, index);
+    case ITEM_IMAGE:
+      place_image(walk, parent, index);
+      return false;
+    case ITEM_GLYPH:
+      place_glyph(walk, parent, index);
+      return false;
+    case ITEM_TOMBSTONE:
+      return false;
+  }
+
+  return false;
+}
+
 /* Depth first with a stack of its own rather than with the call stack: groups
  * nest as deeply as a page has of them, and the depth is the file's to
  * choose. A stack overflow is not an error one can catch — it is the end of
@@ -2929,12 +3043,8 @@ static void walk_from(scene_walk* walk, rm_crdt_id root) {
 
   rm_vec stack;
   rm_vec_init(&stack, sizeof(walk_frame));
-  walk_frame first = {.node = root, .next = 0};
-  first.children = children_in_chain_order(walk, root, &first.child_count);
 
-  if (first.children == nullptr || !rm_vec_push(&stack, &first)) {
-    free(first.children);
-    walk->failed = true;
+  if (!push_walk_frame(walk, &stack, root)) {
     rm_vec_free(&stack);
     return;
   }
@@ -2943,86 +3053,12 @@ static void walk_from(scene_walk* walk, rm_crdt_id root) {
     walk_frame* frame = rm_vec_at(&stack, stack.count - 1);
     bool descended = false;
 
-    while (frame->next < frame->child_count) {
+    /* A push in `visit_child` may move the stack, so `frame` is not read
+     * again once a child has been entered. */
+    while (!descended && frame->next < frame->child_count) {
       uint32_t index = frame->children[frame->next];
       frame->next += 1;
-
-      if (walk->placed[index]) continue;
-
-      walk->placed[index] = true;
-
-      if (walk->items[index].deleted != 0) continue;
-
-      switch (walk->items[index].kind) {
-        case ITEM_STROKE: {
-          rmi_ordered_stroke entry = {.item = index, .parent = frame->node};
-
-          if (!rm_vec_push(&walk->strokes, &entry)) walk->failed = true;
-
-          push_scene_event(walk, frame->node, walk->items[index].id,
-                           ITEM_STROKE);
-          break;
-        }
-        case ITEM_GROUP: {
-          rm_crdt_id child = walk->items[index].group;
-
-          /* A stale link: the child is drawn, if at all, from its present
-           * parent. */
-          if (!rmi_tree_links(walk->tree, frame->node, child)) continue;
-          if (rm_idmap_contains(&walk->tree->removed, child)) continue;
-          if (rm_idmap_contains(&walk->visited_nodes, child)) continue;
-
-          if (!rm_idmap_set(&walk->visited_nodes, child, 1)) {
-            walk->failed = true;
-            break;
-          }
-
-          push_scene_event(walk, frame->node, walk->items[index].id,
-                           ITEM_GROUP);
-
-          /* The parent stays on the stack with its place kept, and the child
-           * goes on top of it: that is what "depth first" is once the call
-           * stack is not doing the remembering. */
-          walk_frame next = {.node = child, .next = 0};
-          next.children =
-              children_in_chain_order(walk, child, &next.child_count);
-
-          if (next.children == nullptr || !rm_vec_push(&stack, &next)) {
-            free(next.children);
-            walk->failed = true;
-          }
-
-          descended = true;
-          break;
-        }
-        case ITEM_IMAGE: {
-          /* Its place in the sequence travels as the number of strokes before
-           * it: the z-order is the sequence. */
-          rmi_placed_image entry = {
-              .item = index,
-              .strokes_before = walk->strokes.count,
-              .parent = frame->node,
-          };
-
-          if (!rm_vec_push(&walk->images, &entry)) walk->failed = true;
-
-          push_scene_event(walk, frame->node, walk->items[index].id,
-                           ITEM_IMAGE);
-          break;
-        }
-
-        case ITEM_GLYPH:
-          if (!rm_vec_push(walk->glyphs, &walk->items[index].glyph))
-            walk->failed = true;
-
-          push_scene_event(walk, frame->node, walk->items[index].id,
-                           ITEM_GLYPH);
-          break;
-        case ITEM_TOMBSTONE:
-          break;
-      }
-
-      if (descended) break;
+      descended = visit_child(walk, &stack, frame->node, index);
     }
 
     if (descended) continue;
@@ -3230,7 +3266,7 @@ const rm_str* rmi_scene_attachment_name(const rmi_scene* ctx,
 }
 
 /* ------------------------------------------------------------------ */
-/* Block dispatch & tombstones splitting                               */
+/* Block dispatch                                                      */
 /* ------------------------------------------------------------------ */
 
 /* Release everything gathered into the context except its arena, which the
@@ -3613,250 +3649,6 @@ static rm_status check_header(const uint8_t* data, size_t size,
   return RM_OK;
 }
 
-/* Cuts from different authors belong to different counter ranges. Order by
- * author first so a search can stay within one range. */
-static int compare_scene_cuts(const void* a, const void* b) {
-  const rm_crdt_id* x = a;
-  const rm_crdt_id* y = b;
-
-  if (x->author != y->author) return (int)x->author - (int)y->author;
-
-  return (x->counter > y->counter) - (x->counter < y->counter);
-}
-
-/* A span of counters of one author, with the item it came from. */
-typedef struct scene_span_ref {
-  /* First and last counter of the span. */
-  uint64_t start, last;
-  /* Index of the span's item before sorting. */
-  uint32_t orig_idx;
-  /* Author whose counters the span covers. */
-  uint8_t author;
-} scene_span_ref;
-
-/* Order two span references by author, then by first counter. */
-static int compare_scene_span_refs(const void* a, const void* b) {
-  const scene_span_ref* x = a;
-  const scene_span_ref* y = b;
-
-  if (x->author != y->author) return (int)x->author - (int)y->author;
-  if (x->start != y->start)
-    return (x->start > y->start) - (x->start < y->start);
-  if (x->last != y->last) return (x->last > y->last) - (x->last < y->last);
-
-  return (x->orig_idx > y->orig_idx) - (x->orig_idx < y->orig_idx);
-}
-
-/* A scene tombstone also reserves consecutive scalar IDs. Introduce virtual
- * tombstones only at the boundaries other items actually name. */
-static rm_status split_scene_tombstones(rmi_scene* ctx) {
-  const rmi_scene_item* items = ctx->items.data;
-  size_t count = ctx->items.count;
-  size_t i = 0;
-
-  while (i < count && items[i].deleted <= 1) ++i;
-
-  if (i == count) return RM_OK;
-
-  rm_vec cuts, expanded, rows, parts, split_pool;
-  rm_vec_init(&cuts, sizeof(rm_crdt_id));
-  rm_vec_init(&expanded, sizeof(rmi_scene_item));
-  rm_vec_init(&rows, sizeof(text_item));
-  rm_vec_init(&parts, sizeof(text_item));
-  rm_vec_init(&split_pool, sizeof(rmi_scene_item));
-  scene_span_ref* refs = nullptr;
-  uint32_t* first_part = nullptr;
-  uint32_t* part_count = nullptr;
-  rm_status status = RM_ERR_OUT_OF_MEMORY;
-
-  for (size_t k = 0; k < count; ++k) {
-    rm_crdt_id left = items[k].left, right = items[k].right;
-
-    if (!rm_crdt_equal(left, RM_CRDT_NONE) && left.counter < UINT64_MAX) {
-      ++left.counter;
-
-      if (!rm_vec_push(&cuts, &left)) goto done;
-    }
-
-    if (!rm_crdt_equal(right, RM_CRDT_NONE) && !rm_vec_push(&cuts, &right))
-      goto done;
-  }
-
-  rm_crdt_id* cut = cuts.data;
-  size_t unique_cuts = 0;
-
-  if (cuts.count > 0) {
-    qsort(cut, cuts.count, sizeof *cut, compare_scene_cuts);
-
-    for (size_t k = 0; k < cuts.count; ++k) {
-      if (unique_cuts == 0 || !rm_crdt_equal(cut[unique_cuts - 1], cut[k])) {
-        cut[unique_cuts++] = cut[k];
-      }
-    }
-  }
-
-  if (unique_cuts == 0) {
-    status = RM_OK;
-    goto done;
-  }
-
-  refs = calloc(count, sizeof *refs);
-  first_part = calloc(count, sizeof *first_part);
-  part_count = calloc(count, sizeof *part_count);
-
-  if (!refs || !first_part || !part_count) goto done;
-
-  for (size_t k = 0; k < count; ++k) {
-    refs[k] = (scene_span_ref){
-        .start = items[k].id.counter,
-        .last = rmi_span_last(items[k].id.counter, items[k].deleted),
-        .orig_idx = (uint32_t)k,
-        .author = items[k].id.author,
-    };
-  }
-
-  qsort(refs, count, sizeof *refs, compare_scene_span_refs);
-
-  for (size_t comp_lo = 0; comp_lo < count;) {
-    uint8_t author = refs[comp_lo].author;
-    uint64_t comp_start = refs[comp_lo].start;
-    uint64_t comp_last = refs[comp_lo].last;
-    size_t comp_hi = comp_lo + 1u;
-    bool needs_split = items[refs[comp_lo].orig_idx].deleted > 1;
-
-    while (comp_hi < count && refs[comp_hi].author == author &&
-           refs[comp_hi].start <= comp_last) {
-      if (refs[comp_hi].last > comp_last) comp_last = refs[comp_hi].last;
-      if (items[refs[comp_hi].orig_idx].deleted > 1) needs_split = true;
-
-      comp_hi += 1u;
-    }
-
-    if (!needs_split) {
-      comp_lo = comp_hi;
-      continue;
-    }
-
-    /* Find distinct global cuts inside (comp_start, comp_last] on author. */
-    size_t cut_lo = 0, cut_hi_bound = unique_cuts;
-
-    while (cut_lo < cut_hi_bound) {
-      size_t mid = cut_lo + (cut_hi_bound - cut_lo) / 2u;
-
-      if (cut[mid].author < author ||
-          (cut[mid].author == author && cut[mid].counter <= comp_start)) {
-        cut_lo = mid + 1u;
-      } else {
-        cut_hi_bound = mid;
-      }
-    }
-
-    size_t cut_hi = cut_lo;
-
-    while (cut_hi < unique_cuts && cut[cut_hi].author == author &&
-           cut[cut_hi].counter <= comp_last) {
-      cut_hi += 1u;
-    }
-
-    size_t comp_cuts = cut_hi - cut_lo;
-
-    if (comp_cuts == 0) {
-      comp_lo = comp_hi;
-      continue;
-    }
-
-    rows.count = 0;
-    parts.count = 0;
-
-    for (size_t k = comp_lo; k < comp_hi; ++k) {
-      const rmi_scene_item* it = &items[refs[k].orig_idx];
-      text_item row = {.id = it->id,
-                       .left = it->left,
-                       .right = it->right,
-                       .deleted = it->deleted};
-
-      if (!rm_vec_push(&rows, &row)) goto done;
-    }
-
-    size_t comp_count = comp_hi - comp_lo;
-    size_t base = comp_cuts <= SIZE_MAX - 16u ? comp_cuts + 16u : SIZE_MAX;
-    size_t comp_budget = comp_count <= (SIZE_MAX - base) / 4u
-                             ? comp_count * 4u + base
-                             : SIZE_MAX;
-    rm_status split_status = rm_split_text_runs_with_cuts(
-        rows.data, rows.count, cut + cut_lo, comp_cuts, comp_budget, &parts);
-
-    if (split_status == RM_ERR_OUT_OF_MEMORY) goto done;
-
-    if (split_status == RM_ERR_MALFORMED_PAGE) {
-      ctx->other_blocks += 1u;
-      (void)malformed(ctx, "overlapping scene tombstones exceed split budget");
-      ctx_note_failure(ctx, RM_ERR_MALFORMED_PAGE);
-      comp_lo = comp_hi;
-      continue;
-    }
-
-    for (size_t p = 0; p < parts.count; ++p) {
-      const text_item* part = rm_vec_at(&parts, p);
-      uint32_t orig_idx = refs[comp_lo + part->source].orig_idx;
-      rmi_scene_item item = items[orig_idx];
-      item.id = part->id;
-      item.left = part->left;
-      item.right = part->right;
-      item.deleted = part->deleted;
-
-      if (split_pool.count > UINT32_MAX) {
-        status = RM_ERR_TOO_MANY_TO_NUMBER;
-        goto done;
-      }
-
-      if (part_count[orig_idx] == 0)
-        first_part[orig_idx] = (uint32_t)split_pool.count;
-
-      part_count[orig_idx] += 1;
-
-      if (!rm_vec_push(&split_pool, &item)) goto done;
-    }
-
-    comp_lo = comp_hi;
-  }
-
-  /* Emit items in their original file order so queries like
-   * rm_highlighter_items remain order-preserving across unrelated tombstones.
-   */
-  const rmi_scene_item* pool = split_pool.data;
-
-  for (size_t orig = 0; orig < count; ++orig) {
-    if (part_count[orig] == 0) {
-      if (!rm_vec_push(&expanded, &items[orig])) goto done;
-
-    } else {
-      for (uint32_t k = 0; k < part_count[orig]; ++k) {
-        if (!rm_vec_push(&expanded, &pool[first_part[orig] + k])) goto done;
-      }
-    }
-  }
-
-  rm_vec_free(&ctx->items);
-  ctx->items = expanded;
-  expanded = (rm_vec){0};
-#ifdef RMLINES_TESTING
-  rm_test_set_split_output_count(ctx->items.count);
-#endif
-  status = RM_OK;
-
-done:
-  free(part_count);
-  free(first_part);
-  free(refs);
-  rm_vec_free(&split_pool);
-  rm_vec_free(&parts);
-  rm_vec_free(&rows);
-  rm_vec_free(&expanded);
-  rm_vec_free(&cuts);
-  return status;
-}
-
 /* One pass over a page's blocks, everything gathered and nothing yet decided
  * about what is drawn: hidden layers are in here with the rest. On success
  * the context is the caller's to free, arena included; on failure nothing is
@@ -3901,7 +3693,7 @@ rm_status rmi_scene_read_blocks_ex(const uint8_t* data, size_t size,
 
   rm_vec_free(&roots.rows);
 
-  if (status == RM_OK) status = split_scene_tombstones(ctx);
+  if (status == RM_OK) status = rmi_scene_split_tombstones(ctx);
 
   if (status != RM_OK) {
     rmi_scene_destroy(ctx);
