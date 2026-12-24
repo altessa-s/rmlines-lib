@@ -1714,16 +1714,22 @@ static void a4_writer_columns_authors_limits_and_palette_contracts(void) {
          RM_ERR_INVALID_ARGUMENT},
         {RM_TOOL_SHADER, RM_COLOR_BLACK, false, 2.0, RM_ERR_INVALID_ARGUMENT},
         {RM_TOOL_SHADER, RM_COLOR_HIGHLIGHT, true, 2.0, RM_OK},
-        /* Device-backed (Paper Pro 3.30.0.120): colour 9 + ARGB on the
-         * fineliner, ballpoint and marker; no ARGB on other palette entries. */
+        /* Device-backed: colour 9 + ARGB on the fineliner, ballpoint and
+         * marker (Paper Pro 3.30.0.120) and on the paintbrush, pencil and
+         * calligraphy pen (Paper Pro Move); no ARGB on other palette entries,
+         * none on the unverified mechanical pencil. */
         {RM_TOOL_FINELINER_2, RM_COLOR_HIGHLIGHT, true, 2.0, RM_OK},
         {RM_TOOL_BALLPOINT_2, RM_COLOR_HIGHLIGHT, true, 2.0, RM_OK},
         {RM_TOOL_MARKER_2, RM_COLOR_HIGHLIGHT, true, 2.0, RM_OK},
+        {RM_TOOL_PAINTBRUSH_2, RM_COLOR_HIGHLIGHT, true, 2.0, RM_OK},
+        {RM_TOOL_PENCIL_2, RM_COLOR_HIGHLIGHT, true, 2.0, RM_OK},
+        {RM_TOOL_CALIGRAPHY, RM_COLOR_HIGHLIGHT, true, 2.0, RM_OK},
         {RM_TOOL_FINELINER_2, RM_COLOR_HIGHLIGHT, false, 2.0,
          RM_ERR_INVALID_ARGUMENT},
         {RM_TOOL_FINELINER_2, RM_COLOR_BLUE, true, 2.0,
          RM_ERR_INVALID_ARGUMENT},
-        {RM_TOOL_PENCIL_2, RM_COLOR_HIGHLIGHT, true, 2.0,
+        {RM_TOOL_PENCIL_2, RM_COLOR_BLACK, true, 2.0, RM_ERR_INVALID_ARGUMENT},
+        {RM_TOOL_MECHANICAL_PENCIL_2, RM_COLOR_HIGHLIGHT, true, 2.0,
          RM_ERR_INVALID_ARGUMENT},
         /* Highlighter thickness the tablets write: Pro, Pure, Move bases. */
         {RM_TOOL_HIGHLIGHTER_2, RM_COLOR_YELLOW, false, 1.2289994955062866,

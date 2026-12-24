@@ -112,8 +112,9 @@ typedef struct rm_draft_stroke {
    * accept `RM_COLOR_HIGHLIGHT` + `has_argb` or `{3, 4, 5, 8, 14, 15, 16}`
    * without `has_argb`; erasers accept `0..16` excluding `9` without
    * `has_argb`; drawing pens accept `{0, 1, 2, 6, 7, 10, 11, 12, 13}` without
-   * `has_argb`, and the fineliner, ballpoint and marker (version 2) also
-   * `RM_COLOR_HIGHLIGHT` + `has_argb`. */
+   * `has_argb`, and the fineliner, ballpoint, marker, paintbrush and pencil
+   * (version 2) and the calligraphy pen also `RM_COLOR_HIGHLIGHT` +
+   * `has_argb`. */
   rm_pen_color color;
   /* `tag 8`, 0xAARRGGBB. Allowed only with `RM_COLOR_HIGHLIGHT` (required for
    * `RM_TOOL_SHADER`). */

@@ -222,10 +222,12 @@ bool rmi_stroke_color_valid(rm_pen_tool tool, rm_pen_color color,
   /* A custom colour on a pen: the tablet keeps and shows the ARGB on the
    * fineliner, ballpoint and marker when the palette index is 9, and drops it
    * on any other index (Paper Pro, 3.30.0.120, device capture 2026-12-20).
-   * Other pens are not verified. */
+   * The paintbrush, pencil and calligraphy pen show it too (Paper Pro Move,
+   * device check 2026-12-24). The mechanical pencil is not verified. */
   if (color == RM_COLOR_HIGHLIGHT &&
       (tool == RM_TOOL_FINELINER_2 || tool == RM_TOOL_BALLPOINT_2 ||
-       tool == RM_TOOL_MARKER_2)) {
+       tool == RM_TOOL_MARKER_2 || tool == RM_TOOL_PAINTBRUSH_2 ||
+       tool == RM_TOOL_PENCIL_2 || tool == RM_TOOL_CALIGRAPHY)) {
     return has_argb;
   }
 
