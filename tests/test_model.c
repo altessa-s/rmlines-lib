@@ -15,6 +15,7 @@
 #include "rm_test.h"
 #include "rmlines/rmlines.h"
 
+/* Returns the version a header names, or -1 when it names none. */
 static int version_of(const char* header) {
   int version = -1;
   return rm_header_version(header, strlen(header), &version) ? version : -1;
@@ -56,6 +57,7 @@ static void the_version_is_read_out_of_the_header(void) {
 
   const char* headers[] = {h8, h_max, h11};
   const int expected[] = {10000001, INT_MAX, INT_MAX};
+
   for (size_t i = 0; i < 3; ++i) {
     rm_page* p = nullptr;
     rm_error err = {0};
@@ -93,6 +95,8 @@ static void the_column_leaves_a_share_of_the_sheet(void) {
            "nothing at all");
 }
 
+/* Each text column has its expected width and setting number, and a draft
+ * column built from it pairs the matching width with the matching setting. */
 static void widths_and_settings_agree(void) {
   RM_CHECK(rm_text_column_width(RM_COLUMN_NARROW) == 740.0f, "narrow");
   RM_CHECK(rm_text_column_width(RM_COLUMN_MEDIUM) == 936.0f, "medium");
@@ -105,6 +109,7 @@ static void widths_and_settings_agree(void) {
    * wrong setting. */
   const rm_text_column all[] = {RM_COLUMN_NARROW, RM_COLUMN_MEDIUM,
                                 RM_COLUMN_WIDE};
+
   for (size_t i = 0; i < 3; i += 1) {
     rm_draft_column drafted = rm_draft_column_of(all[i]);
     RM_CHECK(drafted.width == rm_text_column_width(all[i]), "width %zu", i);
@@ -113,16 +118,21 @@ static void widths_and_settings_agree(void) {
   }
 }
 
+/* Builds a paragraph format from a raw byte and optional second and third
+ * values, where a negative value means absent. */
 static rm_paragraph_format format(uint8_t raw, int second, long third) {
   rm_paragraph_format out = {.raw = raw};
+
   if (second >= 0) {
     out.has_second = true;
     out.second = (uint8_t)second;
   }
+
   if (third >= 0) {
     out.has_third = true;
     out.third = (uint32_t)third;
   }
+
   return out;
 }
 
@@ -159,11 +169,13 @@ static void list_levels_come_from_the_low_nibble(void) {
       {5, 0x01, 2}, {5, 0x02, 3},  {8, 0x11, 2},
       {8, 0x12, 3}, {11, 0x21, 2}, {11, 0x22, 3},
   };
+
   for (size_t i = 0; i < sizeof nested / sizeof *nested; i += 1) {
     rm_paragraph_format item = format(nested[i].raw, 3, (long)nested[i].third);
     RM_CHECK(rm_paragraph_format_level(&item) == nested[i].level, "nested %zu",
              i);
   }
+
   /* A paragraph that is not a list item has no depth, whatever tag 3
    * holds. */
   rm_paragraph_format not_a_list = format(1, 3, 0x12);
@@ -185,6 +197,8 @@ static void an_unknown_style_survives_as_its_raw_value(void) {
   RM_CHECK(rm_paragraph_format_level(&unseen) == 1, "and no list item");
 }
 
+/* Every bullet, checkbox and numbered paragraph style, nested or not, maps to
+ * its list family. */
 static void list_families_group_the_styles(void) {
   RM_CHECK(rm_paragraph_style_list_family(RM_PARA_BULLET) == RM_LIST_BULLET,
            "bullet");
@@ -214,10 +228,12 @@ static void list_families_group_the_styles(void) {
       RM_PARA_CHECKBOX_CHECKED, RM_PARA_CHECKBOX_NESTED, RM_PARA_NUMBERED,
       RM_PARA_NUMBERED_NESTED,
   };
+
   for (size_t i = 0; i < sizeof items / sizeof *items; i += 1) {
     RM_CHECK(rm_paragraph_style_is_list_item(items[i]),
              "style %d is one of a list", (int)items[i]);
   }
+
   RM_CHECK(!rm_paragraph_style_is_list_item(RM_PARA_PLAIN),
            "a body paragraph is not");
   RM_CHECK(!rm_paragraph_style_is_list_item(RM_PARA_HEADING),
@@ -252,6 +268,8 @@ static void the_version_string_is_spelled_from_its_numbers(void) {
            RMLINES_VERSION_STRING, expected);
 }
 
+/* Paragraph format, header and item identifier queries given null arguments
+ * return their neutral values instead of crashing. */
 static void null_model_queries_are_safe(void) {
   RM_CHECK(rm_paragraph_format_style(nullptr) == RM_PARA_UNKNOWN,
            "null format style");
@@ -278,6 +296,7 @@ static void null_model_queries_are_safe(void) {
            "null paragraphs array returns RM_CHECKBOX_NONE");
 }
 
+/* Runs every test of this file and reports the result. */
 int main(void) {
   the_version_string_is_spelled_from_its_numbers();
   the_version_is_read_out_of_the_header();

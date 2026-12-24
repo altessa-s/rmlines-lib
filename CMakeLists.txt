@@ -42,6 +42,7 @@ set(RMLINES_SOURCES
     src/rm_model.c
     src/rm_crdt.c
     src/rm_scene.c
+    src/rm_scene_split.c
     src/rm_scene_query.c
     src/rm_parser.c
     src/rm_writer.c

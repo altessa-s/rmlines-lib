@@ -176,6 +176,9 @@ static void broken_utf8_is_repaired_by_maximal_subpart(void) {
   RM_CHECK_EQ_STR(out, length, good, "valid UTF-8 is not touched");
 }
 
+/* A subblock is bounded to its declared length: a string inside it cannot
+ * borrow bytes from the next field, and a length past the buffer is malformed.
+ */
 static void subblocks_and_string_counts_stay_bounded(void) {
   const uint8_t bytes[] = {1, 0, 0, 0, 0x80, 0x01};
   rm_reader reader, child;
@@ -197,6 +200,10 @@ static void subblocks_and_string_counts_stay_bounded(void) {
   rm_arena_destroy(arena);
 }
 
+/* rm_utf8_next at or past the end of the buffer never reads beyond it, yields
+ * U+FFFD and clamps the returned offset to the length, with or without an out
+ * parameter. A vec of zero-sized elements refuses to reserve, and
+ * rm_read_string terminates empty and exact-end strings with NUL. */
 static void utf8_and_vec_bounds_are_safe(void) {
   char* one = malloc(1);
   one[0] = 'a';
@@ -248,6 +255,7 @@ static void utf8_and_vec_bounds_are_safe(void) {
   rm_arena_destroy(arena);
 }
 
+/* Runs every test of this file and reports the result. */
 int main(void) {
   subblocks_and_string_counts_stay_bounded();
   the_widest_varuint_reads_back_whole();

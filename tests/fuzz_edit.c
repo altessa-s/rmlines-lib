@@ -12,13 +12,18 @@
 
 #include "rmlines/rmlines.h"
 
+/* The libFuzzer entry point. */
 int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size);
 
+/* The command bytes still to be taken from the fuzz input. */
 typedef struct {
+  /* The next unread command byte. */
   const uint8_t* bytes;
+  /* The number of command bytes left. */
   size_t left;
 } commands;
 
+/* Takes the next command byte, or 0 once the commands are used up. */
 static uint8_t take(commands* input) {
   if (input->left == 0) return 0;
 
@@ -26,15 +31,18 @@ static uint8_t take(commands* input) {
   return *input->bytes++;
 }
 
+/* Applies the stroke edit chosen by op to the stroke picked by target. */
 static void edit_stroke(rm_edit_session* session, unsigned op, uint8_t target,
                         uint8_t a, uint8_t b, rm_item_id fresh) {
   size_t size;
   const uint8_t* bytes = rm_edit_bytes(session, &size);
   rm_page* page = nullptr;
+
   if (rm_parse_page(bytes, size, &page, nullptr) != RM_OK) return;
 
   if (page->stroke_count != 0) {
     const rm_stroke* stroke = &page->strokes[target % page->stroke_count];
+
     if (op == 1) {
       rm_edit_transform transform = {
           1, 0, 0, 1, (double)a - 128, (double)b - 128};
@@ -46,13 +54,16 @@ static void edit_stroke(rm_edit_session* session, unsigned op, uint8_t target,
       (void)rm_edit_erase(session, &stroke->id, 1, nullptr);
     }
   }
+
   rm_page_free(page);
 }
 
+/* Applies the layer edit chosen by op to the layer picked by target. */
 static void edit_layer(rm_edit_session* session, unsigned op, uint8_t target,
                        uint8_t arg, const char* name, rm_item_id fresh) {
   rm_edit_layer* layers = nullptr;
   size_t count = 0;
+
   if (rm_edit_layers(session, &layers, &count, nullptr) != RM_OK) return;
 
   if (op == 4) {
@@ -60,6 +71,7 @@ static void edit_layer(rm_edit_session* session, unsigned op, uint8_t target,
                             nullptr);
   } else if (count != 0) {
     rm_item_id node = layers[target % count].node;
+
     switch (op) {
       case 5:
         (void)rm_edit_move_layer(session, node, arg % count, fresh, nullptr);
@@ -76,15 +88,19 @@ static void edit_layer(rm_edit_session* session, unsigned op, uint8_t target,
         break;
     }
   }
+
   rm_edit_layers_free(layers);
 }
 
+/* Fuzzer entry point: reads edit commands from the input prefix and applies
+ * them to the page that follows. */
 int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   /* Bytes before the page header are commands. A raw tablet fixture borrows
    * its first few block bytes as commands too, so an unchanged seed exercises
    * edits and inserting a prefix can change them without damaging the page. */
   constexpr size_t max_prefix = 96;
   size_t prefix = 0;
+
   while (prefix < size && prefix < max_prefix &&
          (size - prefix < RM_HEADER_LENGTH ||
           memcmp(data + prefix, RM_HEADER, RM_HEADER_LENGTH) != 0)) {
@@ -94,6 +110,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   const uint8_t* bytes = data + prefix;
   size_t page_size = size - prefix;
   commands input = {data, prefix};
+
   if (prefix == 0 && page_size >= RM_HEADER_LENGTH) {
     size_t available = page_size - RM_HEADER_LENGTH;
     input = (commands){bytes + RM_HEADER_LENGTH,
@@ -106,6 +123,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   rm_item_ids_free(ids);
 
   rm_edit_session* session = nullptr;
+
   if (rm_edit_open(bytes, page_size, &session, nullptr) != RM_OK) return 0;
 
   for (unsigned i = 0; input.left != 0 && i < 16; i++) {
@@ -113,8 +131,10 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     uint8_t a = take(&input), b = take(&input), c = take(&input);
     rm_item_id fresh = {1, 10000000u + 32u * i};
     char text[9] = {0};
+
     if (op == 0 || op == 4 || op == 8) {
       size_t length = c % sizeof text;
+
       for (size_t j = 0; j < length; j++) text[j] = (char)take(&input);
     }
 

@@ -16,12 +16,17 @@
 #include "rm_test.h"
 #include "rmlines/rmlines.h"
 
+/* What a fixture page is known to hold. */
 typedef struct sample {
+  /* The file name of the fixture. */
   const char* name;
+  /* The number of strokes the page holds. */
   size_t strokes;
+  /* The number of highlights the page holds. */
   size_t highlights;
   /* The typed lines, when the page has text; null for ink-only pages. */
   const char* const* lines;
+  /* The number of entries in lines. */
   size_t line_count;
 } sample;
 
@@ -29,6 +34,7 @@ typedef struct sample {
   (const char* const[]){__VA_ARGS__}, \
       sizeof((const char* const[]){__VA_ARGS__}) / sizeof(char*)
 
+/* The fixtures and what each is known to hold. */
 static const sample corpus[] = {
     {"Bold_Heading_Bullet_Normal.rm", 0, 0,
      LINES("A", "new line", "B is a letter of the alphabet", "C")},
@@ -49,31 +55,39 @@ static const sample corpus[] = {
     {"test-crdt-ordering.rm", 0, 0, LINES("A12_Z")},
 };
 
+/* Parses a corpus fixture; the check fails if it will not read. */
 static rm_page* parse_sample(const char* name) {
   char path[1024];
   rm_test_fixture_path(path, sizeof path, name);
   size_t size = 0;
   unsigned char* bytes = rm_test_read_file(path, &size);
+
   if (bytes == nullptr) {
     fprintf(stderr, "cannot read %s\n", path);
     return nullptr;
   }
+
   rm_page* page = nullptr;
   rm_error error;
   rm_status status = rm_parse_page(bytes, size, &page, &error);
   free(bytes);
+
   if (status != RM_OK) {
     fprintf(stderr, "%s: %s\n", name, rm_status_string(status));
     return nullptr;
   }
+
   return page;
 }
 
+/* Each corpus sample parses without skipped blocks and has the stroke,
+ * highlight and text counts and the lines recorded for it. */
 static void sample_parses_to_what_it_held_when_taken_in(void) {
   for (size_t i = 0; i < sizeof corpus / sizeof *corpus; i += 1) {
     const sample* expected = &corpus[i];
     rm_page* page = parse_sample(expected->name);
     RM_CHECK(page != nullptr, "%s does not parse at all", expected->name);
+
     if (page == nullptr) continue;
 
     RM_CHECK_EQ_SIZE(page->stroke_count, expected->strokes, "%s",
@@ -90,12 +104,14 @@ static void sample_parses_to_what_it_held_when_taken_in(void) {
                expected->name);
     } else {
       RM_CHECK(page->has_text, "%s should carry typed text", expected->name);
+
       if (page->has_text) {
         RM_CHECK_EQ_SIZE(page->text.paragraph_count, expected->line_count, "%s",
                          expected->name);
         size_t shared = page->text.paragraph_count < expected->line_count
                             ? page->text.paragraph_count
                             : expected->line_count;
+
         for (size_t line = 0; line < shared; line += 1) {
           RM_CHECK_EQ_STR(page->text.paragraphs[line].text.bytes,
                           page->text.paragraphs[line].text.length,
@@ -104,6 +120,7 @@ static void sample_parses_to_what_it_held_when_taken_in(void) {
         }
       }
     }
+
     rm_page_free(page);
   }
 }
@@ -114,11 +131,15 @@ static void sample_parses_to_what_it_held_when_taken_in(void) {
 static void paragraph_styles_match_the_sample_name(void) {
   rm_page* page = parse_sample("Bold_Heading_Bullet_Normal.rm");
   RM_CHECK(page != nullptr, "the sample parses");
+
   if (page == nullptr) return;
+
   RM_CHECK(page->has_text && page->text.paragraph_count == 4,
            "four paragraphs");
+
   if (page->has_text && page->text.paragraph_count == 4) {
     const uint8_t wanted[4] = {3, 2, 4, 1}; /* bold, heading, bullet, plain */
+
     for (size_t i = 0; i < 4; i += 1) {
       RM_CHECK(page->text.paragraphs[i].has_format,
                "paragraph %zu carries a style", i);
@@ -126,6 +147,7 @@ static void paragraph_styles_match_the_sample_name(void) {
                        "paragraph %zu", i);
     }
   }
+
   rm_page_free(page);
 }
 
@@ -134,15 +156,20 @@ static void paragraph_styles_match_the_sample_name(void) {
 static void face_runs_survive_moved_text(void) {
   rm_page* page = parse_sample("Normal_A_stroke_2_layers_v3.3.2.rm");
   RM_CHECK(page != nullptr, "the sample parses");
+
   if (page == nullptr) return;
+
   size_t lines_with_faces = 0;
+
   for (size_t i = 0; i < page->text.paragraph_count; i += 1) {
     if (page->text.paragraphs[i].face_count != 0) lines_with_faces += 1;
   }
+
   RM_CHECK_EQ_SIZE(lines_with_faces, 2, "lines carrying a face run");
   rm_page_free(page);
 }
 
+/* Runs every test of this file and reports the result. */
 int main(void) {
   sample_parses_to_what_it_held_when_taken_in();
   paragraph_styles_match_the_sample_name();

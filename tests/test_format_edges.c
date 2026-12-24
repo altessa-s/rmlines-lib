@@ -20,23 +20,30 @@
 /* Pages built by hand                                                 */
 /* ------------------------------------------------------------------ */
 
+/* Whether `needle` occurs anywhere in `hay`. */
 static bool has_bytes(const uint8_t* hay, size_t hlen, const void* needle,
                       size_t nlen) {
   if (nlen == 0) return true;
   if (hlen < nlen) return false;
+
   for (size_t i = 0; i + nlen <= hlen; ++i) {
     if (memcmp(hay + i, needle, nlen) == 0) return true;
   }
+
   return false;
 }
 
+/* Begin a page: an empty buffer holding the file header. */
 static void start_page(rm_buf* page) {
   rm_buf_init(page);
   rm_buf_append(page, RM_HEADER, RM_HEADER_LENGTH);
 }
 
+/* The identifier of the layer node every hand-built page uses. */
 static const rm_crdt_id LAYER = {.counter = 11, .author = 1};
 
+/* Append the scene tree node and the group block that make the layer every
+ * stroke below hangs in. */
 static void append_layer(rm_buf* page) {
   rm_buf state = {0}, group = {0}, value = {0};
   rm_write_id(&state, 1, LAYER);
@@ -56,26 +63,38 @@ static void append_layer(rm_buf* page) {
   rm_buf_free(&value);
 }
 
+/* Parse the bytes and return the page, or null when they do not parse. */
 static rm_page* parse(const uint8_t* bytes, size_t size) {
   rm_page* page = nullptr;
+
   if (rm_parse_page(bytes, size, &page, nullptr) != RM_OK) return nullptr;
+
   return page;
 }
 
 /* One record of the text list: a string, and the marker code when there is
  * one — the tablet writes the code only when it is not nought. */
 typedef struct record {
+  /* Identifier of the record. */
   rm_crdt_id id;
+  /* Identifier of the record it follows. */
   rm_crdt_id left;
+  /* The text of the record. */
   const char* text;
+  /* Whether the record carries a marker code. */
   bool has_code;
+  /* The marker code; read only when `has_code` is set. */
   uint32_t code;
+  /* Number of scalars of the record that are deleted. */
   uint32_t deleted;
   /* Bytes the value claims beyond what it holds, and the bytes that stand
    * after the record in the list — a malformed record, for the bounds. */
   uint32_t overclaim;
+  /* Bytes that follow the record in the list. */
   const uint8_t* trailing;
+  /* Number of entries in `trailing`. */
   size_t trailing_count;
+  /* Identifier of the record that follows it, or none. */
   rm_crdt_id right;
 } record;
 
@@ -86,13 +105,16 @@ static void append_root_text_declaring(rm_buf* page, const record* records,
                                        float width, float settings_width) {
   rm_buf list = {0}, inner = {0}, items = {0}, text = {0}, position = {0};
   rm_write_varuint(&list, declared);
+
   for (size_t i = 0; i < count; i += 1) {
     rm_buf value = {0}, item = {0};
     rm_write_string(&value, records[i].text);
+
     if (records[i].has_code) {
       rm_write_tag(&value, 2, RM_TAG_BYTE4);
       rm_write_u32(&value, records[i].code);
     }
+
     rm_write_id(&item, 2, records[i].id);
     rm_write_id(&item, 3, records[i].left);
     rm_write_id(&item, 4, records[i].right);
@@ -106,6 +128,7 @@ static void append_root_text_declaring(rm_buf* page, const record* records,
     rm_buf_free(&value);
     rm_buf_free(&item);
   }
+
   rm_write_block(&inner, 1, list.bytes, list.count);
   rm_write_block(&items, 1, inner.bytes, inner.count);
 
@@ -116,12 +139,14 @@ static void append_root_text_declaring(rm_buf* page, const record* records,
   rm_write_block(&text, 3, position.bytes, position.count);
   rm_write_tag(&text, 4, RM_TAG_BYTE4);
   rm_write_f32(&text, width);
+
   if (!isnan(settings_width)) {
     rm_buf stamped = {0};
     rm_write_stamped_f32(&stamped, 1, rm_crdt_make(1, 2), settings_width);
     rm_write_block(&text, 5, stamped.bytes, stamped.count);
     rm_buf_free(&stamped);
   }
+
   rm_write_top_block(page, 0x07, 1, 1, text.bytes, text.count);
   rm_buf_free(&list);
   rm_buf_free(&inner);
@@ -130,6 +155,7 @@ static void append_root_text_declaring(rm_buf* page, const record* records,
   rm_buf_free(&position);
 }
 
+/* Append a root text block with the records declared as their own count. */
 static void append_root_text(rm_buf* page, const record* records, size_t count,
                              float width, float settings_width) {
   append_root_text_declaring(page, records, count, count, width,
@@ -151,9 +177,12 @@ static rm_page* text_page(const record* records, size_t count, float width,
 static void expect_lines(const rm_page* page, const char* const* lines,
                          size_t count, const char* name) {
   RM_CHECK(page != nullptr && page->has_text, "%s: the page has text", name);
+
   if (page == nullptr || !page->has_text) return;
+
   RM_CHECK_EQ_SIZE(page->text.paragraph_count, count, "%s: the paragraphs",
                    name);
+
   for (size_t i = 0; i < count && i < page->text.paragraph_count; i += 1) {
     RM_CHECK_EQ_STR(page->text.paragraphs[i].text.bytes,
                     page->text.paragraphs[i].text.length, lines[i],
@@ -161,6 +190,9 @@ static void expect_lines(const rm_page* page, const char* const* lines,
   }
 }
 
+/* A link's opening and closing marker records, whose string is the address, add
+ * no characters: the text reads ab, cd, e with the cursor on the right
+ * characters even when the records are shuffled. */
 static void link_markers_are_not_text(void) {
   /* `ab`, the link `cd` and `e`. The opening marker's string is the address;
    * read as text it would land on the page, and counted as characters it
@@ -182,6 +214,8 @@ static void link_markers_are_not_text(void) {
   rm_page_free(page);
 }
 
+/* An inline image record (code 0xFFFFFFFF, text a braced file name) reads as a
+ * single object replacement character between the lines x and y. */
 static void an_inline_image_is_one_object_replacement_character(void) {
   const record records[] = {
       {.id = {20, 1}, .left = {0, 0}, .text = "x\n"},
@@ -198,6 +232,8 @@ static void an_inline_image_is_one_object_replacement_character(void) {
   rm_page_free(page);
 }
 
+/* A record with marker code 0 is plain text: the page reads the single line
+ * plain. */
 static void a_code_of_nought_is_plain_text(void) {
   const record records[] = {
       {.id = {30, 1},
@@ -211,6 +247,8 @@ static void a_code_of_nought_is_plain_text(void) {
   rm_page_free(page);
 }
 
+/* A value that declares more bytes than its record holds must not borrow the
+ * next record's bytes as a marker, so the record text plain is kept. */
 static void a_value_that_claims_more_than_its_record_finds_no_marker_past_it(
     void) {
   /* `24 05 00 00 00` — a link's opening code — lying past the record's end,
@@ -263,6 +301,9 @@ static void a_value_that_claims_more_than_its_record_finds_no_marker_past_it(
   rm_buf_free(&buf);
 }
 
+/* A positive stamped settings width replaces the legacy width; a NaN, zero or
+ * missing one leaves the legacy width, and newer zero or malformed settings
+ * fall back to it in either wire order. */
 static void the_stamped_width_of_the_settings_wins_over_the_legacy_one(void) {
   const record records[] = {{.id = {40, 1}, .left = {0, 0}, .text = "w"}};
   struct {
@@ -273,6 +314,7 @@ static void the_stamped_width_of_the_settings_wins_over_the_legacy_one(void) {
       /* A settings width that is no width leaves the legacy one standing. */
       {740, 0, 740},
   };
+
   for (size_t i = 0; i < sizeof cases / sizeof *cases; i += 1) {
     rm_page* page = text_page(records, 1, cases[i].width, cases[i].settings);
     RM_CHECK(page != nullptr && page->has_text && page->text.has_column_width &&
@@ -306,6 +348,7 @@ static void the_stamped_width_of_the_settings_wins_over_the_legacy_one(void) {
     rm_write_block(&text, 3, pos.bytes, pos.count);
     rm_write_tag(&text, 4, RM_TAG_BYTE4);
     rm_write_f32(&text, 936.0f);
+
     if (newest_first) {
       rm_write_stamped_f32(&settings, 1, rm_crdt_make(1, 20), 0.0f);
       rm_write_stamped_f32(&settings, 1, rm_crdt_make(1, 10), 1152.0f);
@@ -313,6 +356,7 @@ static void the_stamped_width_of_the_settings_wins_over_the_legacy_one(void) {
       rm_write_stamped_f32(&settings, 1, rm_crdt_make(1, 10), 1152.0f);
       rm_write_stamped_f32(&settings, 1, rm_crdt_make(1, 20), 0.0f);
     }
+
     rm_write_block(&text, 5, settings.bytes, settings.count);
     rm_write_top_block(&b, 0x07, 1, 1, text.bytes, text.count);
     rm_page* p = parse(b.bytes, b.count);
@@ -322,6 +366,7 @@ static void the_stamped_width_of_the_settings_wins_over_the_legacy_one(void) {
              newest_first);
     rm_page_free(p);
     rm_buf bufs[] = {b, list, inner, items, text, pos, settings, row, val};
+
     for (size_t i = 0; i < sizeof bufs / sizeof *bufs; ++i)
       rm_buf_free(&bufs[i]);
   }
@@ -351,6 +396,7 @@ static void the_stamped_width_of_the_settings_wins_over_the_legacy_one(void) {
     rm_write_block(&text, 3, pos.bytes, pos.count);
     rm_write_tag(&text, 4, RM_TAG_BYTE4);
     rm_write_f32(&text, 936.0f);
+
     if (bad_varuint) {
       const uint8_t over_tag[10] = {0x80, 0x80, 0x80, 0x80, 0x80,
                                     0x80, 0x80, 0x80, 0x80, 0x80};
@@ -359,6 +405,7 @@ static void the_stamped_width_of_the_settings_wins_over_the_legacy_one(void) {
       rm_write_tag(&settings, 2, RM_TAG_BYTE4);
       rm_write_u32(&settings, 99);
     }
+
     rm_write_stamped_f32(&settings, 1, rm_crdt_make(1, 55), 1152.0f);
     rm_write_block(&text, 5, settings.bytes, settings.count);
     rm_write_top_block(&b, 0x07, 1, 1, text.bytes, text.count);
@@ -386,6 +433,7 @@ static void the_stamped_width_of_the_settings_wins_over_the_legacy_one(void) {
              "fresh stroke insert succeeds (bad=%d)", bad_varuint);
     rm_edit_close(s);
     rm_buf bufs[] = {b, list, inner, items, text, pos, settings, row, val};
+
     for (size_t i = 0; i < sizeof bufs / sizeof *bufs; ++i)
       rm_buf_free(&bufs[i]);
   }
@@ -399,15 +447,18 @@ static void append_glyph_with_tail(rm_buf* page, uint32_t color,
   rm_buf rectangles = {0}, value = {0}, item = {0};
   rm_write_varuint(&rectangles, 1);
   const double numbers[] = {10, 20, 30, 40};
+
   for (size_t i = 0; i < 4; i += 1) rm_write_f64(&rectangles, numbers[i]);
 
   rm_buf_append_byte(&value, kind);
+
   if (!first_last) {
     rm_write_tag(&value, 2, RM_TAG_BYTE4);
     rm_write_u32(&value, 0);
     rm_write_tag(&value, 3, RM_TAG_BYTE4);
     rm_write_u32(&value, 4);
   }
+
   rm_write_tag(&value, 4, RM_TAG_BYTE4);
   rm_write_u32(&value, color);
   rm_write_block(&value, 6, rectangles.bytes, rectangles.count);
@@ -426,15 +477,19 @@ static void append_glyph_with_tail(rm_buf* page, uint32_t color,
   rm_buf_free(&item);
 }
 
+/* Append a glyph range highlight with this colour, the first/last endpoints
+ * when `first_last` is set and an explicit colour when `has_argb` is set. */
 static void append_glyph(rm_buf* page, uint32_t color, bool first_last,
                          bool has_argb, uint32_t argb) {
   rm_buf tail = {0};
+
   if (first_last) {
     rm_write_id(&tail, 7, rm_crdt_make(1, 300));
     rm_write_id(&tail, 8, rm_crdt_make(1, 304));
     rm_write_tag(&tail, 9, RM_TAG_BYTE1);
     rm_buf_append_byte(&tail, 1);
   }
+
   if (has_argb) {
     rm_write_tag(&tail, 10, RM_TAG_BYTE4);
     rm_write_u32(&tail, argb);
@@ -444,6 +499,9 @@ static void append_glyph(rm_buf* page, uint32_t color, bool first_last,
   rm_buf_free(&tail);
 }
 
+/* Replacing the characters at the endpoints of a glyph range, including with an
+ * identical spelling that gets fresh ids, leaves the range's endpoints and its
+ * opaque field exactly as expected, in either order. */
 static void glyph_range_edits_preserve_field_order(void) {
   const record row = {.id = {.author = 1, .counter = 300}, .text = "abc"};
 
@@ -502,7 +560,62 @@ static void glyph_range_edits_preserve_field_order(void) {
   }
 }
 
-static void edits_use_the_displayed_root(void) {
+/* Neighbour links that cross text roots, a repeated UTF-8 run and an already
+ * established interval are resolved, and a cycle between roots is counted as a
+ * lost block. */
+static void cross_root_links(void) {
+  rm_buf page;
+  start_page(&page);
+  record run = {.id = rm_crdt_make(1, 40), .text = "AéB"};
+  record middle = {.id = rm_crdt_make(2, 50),
+                   .left = rm_crdt_make(1, 41),
+                   .right = rm_crdt_make(1, 42),
+                   .text = "X"};
+  append_root_text(&page, &run, 1, 936, NAN);
+  append_layer(&page);
+  append_root_text(&page, &middle, 1, 936, NAN);
+  append_root_text(&page, &run, 1, 936, NAN);
+  rm_page* parsed = parse(page.bytes, page.count);
+  expect_lines(parsed, (const char*[]){"AéXB"}, 1,
+               "cross-root pins and repeated UTF-8 run");
+  RM_CHECK(parsed && !parsed->skipped_blocks, "already established interval");
+  rm_page_free(parsed);
+  rm_buf_free(&page);
+
+  start_page(&page);
+  run.left = middle.id;
+  append_root_text(&page, &run, 1, 936, NAN);
+  append_root_text(&page, &middle, 1, 936, NAN);
+  parsed = parse(page.bytes, page.count);
+  RM_CHECK(parsed && parsed->has_text && parsed->skipped_blocks == 1,
+           "cyclic cross-root links");
+  rm_page_free(parsed);
+  rm_buf_free(&page);
+}
+
+/* Paper Pro Move 3.30 reads unlinked text roots by ascending identifier,
+ * not by their order in the file: a root written first with the larger
+ * counter follows the other one. */
+static void disjoint_roots_follow_identifier_order(void) {
+  rm_buf page;
+  start_page(&page);
+  const record larger = {.id = {.author = 1, .counter = 5000},
+                         .text = "EARLIER "};
+  const record smaller = {.id = {.author = 1, .counter = 20}, .text = "SHOWN"};
+  append_root_text(&page, &larger, 1, 936, NAN);
+  append_root_text(&page, &smaller, 1, 740, NAN);
+  rm_page* parsed = parse(page.bytes, page.count);
+  expect_lines(parsed, (const char*[]){"SHOWNEARLIER "}, 1,
+               "the larger identifier follows whatever the file order");
+  rm_page_free(parsed);
+  rm_buf_free(&page);
+}
+
+/* Roots with disjoint ids compose into one text in display order, a root with a
+ * nonfinite origin stays visible when it is not the last, text edits on a
+ * multi-root page are refused, and an unpublished root makes the page
+ * read-only. */
+static void disjoint_roots_compose(void) {
   rm_buf page;
   start_page(&page);
   const record earlier = {.id = {.author = 1, .counter = 20},
@@ -512,32 +625,31 @@ static void edits_use_the_displayed_root(void) {
                         .text = "no origin"};
 
   append_root_text(&page, &earlier, 1, 740, NAN);
-  size_t prefix = page.count;
   append_root_text(&page, &visible, 1, 936, NAN);
 
   rm_page* parsed = parse(page.bytes, page.count);
-  expect_lines(parsed, (const char*[]){"shown"}, 1,
-               "last root with a finite origin");
+  expect_lines(parsed, (const char*[]){"earliershown"}, 1,
+               "both roots with finite origins");
   rm_page_free(parsed);
 
   rm_edit_session* session = nullptr;
   RM_CHECK(rm_edit_open(page.bytes, page.count, &session, nullptr) == RM_OK,
            "open repeated roots");
-  RM_CHECK(rm_edit_replace_text(session, 5, 0, "!", (rm_item_id){1, 100},
-                                nullptr) == RM_OK,
-           "edit displayed root");
+  RM_CHECK(rm_edit_replace_text(session, 12, 0, "!", (rm_item_id){1, 100},
+                                nullptr) == RM_ERR_UNVERIFIED,
+           "text edits need a single root");
   size_t size = 0;
   const uint8_t* bytes = rm_edit_bytes(session, &size);
   parsed = parse(bytes, size);
-  expect_lines(parsed, (const char*[]){"shown!"}, 1, "edited displayed root");
-  RM_CHECK(size >= prefix && memcmp(bytes, page.bytes, prefix) == 0,
-           "the earlier root survives byte for byte");
+  expect_lines(parsed, (const char*[]){"earliershown"}, 1, "refused edit");
+  RM_CHECK(size == page.count && memcmp(bytes, page.bytes, size) == 0,
+           "both roots survive byte for byte");
   rm_page_free(parsed);
   rm_edit_close(session);
   append_root_text(&page, &later, 1, NAN, NAN);
   parsed = parse(page.bytes, page.count);
-  expect_lines(parsed, (const char*[]){"shown"}, 1,
-               "a nonfinite origin leaves the preceding root visible");
+  expect_lines(parsed, (const char*[]){"earliershown"}, 1,
+               "a nonfinite origin leaves the preceding roots visible");
   RM_CHECK(parsed && parsed->skipped_blocks == 1,
            "the unpublished root is counted");
   rm_page_free(parsed);
@@ -548,6 +660,9 @@ static void edits_use_the_displayed_root(void) {
   rm_buf_free(&page);
 }
 
+/* Inserting text into a root text block that has no lists is accepted and
+ * creates the lists, keeps the text origin and leaves the bytes valid; a range
+ * ending past the last scalar changes nothing. */
 static void edit_root_without_lists(void) {
   rm_buf page, root = {0}, pos = {0};
   start_page(&page);
@@ -582,6 +697,7 @@ static void edit_root_without_lists(void) {
   rm_buf_free(&page);
 }
 
+/* The page holding one glyph range highlight, parsed. */
 static rm_page* glyph_page(uint32_t color, bool first_last, bool has_argb,
                            uint32_t argb) {
   rm_buf page;
@@ -592,11 +708,14 @@ static rm_page* glyph_page(uint32_t color, bool first_last, bool has_argb,
   return parsed;
 }
 
+/* Both stored forms of a highlight, first-last and the other, read back one
+ * highlight that keeps its explicit ARGB colour 0xFFBEEAFE. */
 static void both_forms_of_a_highlight_keep_their_explicit_colour(void) {
   for (int first_last = 0; first_last < 2; first_last += 1) {
     rm_page* page = glyph_page(9, first_last, true, 0xFFBE'EAFEu);
     RM_CHECK(page != nullptr && page->highlight_count == 1,
              "form %d: one highlight", first_last);
+
     if (page != nullptr && page->highlight_count == 1) {
       const rm_highlight* highlight = &page->highlights[0];
       RM_CHECK(highlight->has_argb && highlight->argb == 0xFFBE'EAFEu,
@@ -610,10 +729,13 @@ static void both_forms_of_a_highlight_keep_their_explicit_colour(void) {
       RM_CHECK_EQ_SIZE(page->skipped_blocks, 0, "form %d: nothing lost",
                        first_last);
     }
+
     rm_page_free(page);
   }
 }
 
+/* Highlight records with palette indexes 14 and the orange one read as the
+ * highlighter's blue and orange colours without an explicit ARGB. */
 static void the_highlighters_blue_and_orange_read_under_their_own_indexes(
     void) {
   rm_page* blue = glyph_page(14, true, false, 0);
@@ -652,6 +774,8 @@ static void the_highlighters_blue_and_orange_read_under_their_own_indexes(
   rm_bytes_free(bytes);
 }
 
+/* Index 16 reads as the gray text highlight, and a masked eraser stroke with
+ * that colour is a known tool that is written and read back. */
 static void gray_marker_and_masked_eraser(void) {
   rm_page* page = glyph_page(16, true, false, 0);
   RM_CHECK(page && page->highlight_count == 1 &&
@@ -680,6 +804,9 @@ static void gray_marker_and_masked_eraser(void) {
   rm_bytes_free(bytes);
 }
 
+/* A SceneInfo block whose minimum version is newer than the reader fails with
+ * RM_ERR_UNSUPPORTED_BLOCK_VERSION, reporting the block type 13 and version 2,
+ * and returns no page. */
 static void minimum_block_version(void) {
   rm_buf file;
   start_page(&file);
@@ -697,6 +824,8 @@ static void minimum_block_version(void) {
   rm_buf_free(&file);
 }
 
+/* A nested checkbox paragraph with style 9 and a ticked state reads as a
+ * checkbox item and keeps its nesting level. */
 static void a_nested_ticked_checkbox_is_a_checkbox_item_and_keeps_its_level(
     void) {
   rm_paragraph_format nested = {.raw = 9,
@@ -720,6 +849,8 @@ static void a_nested_ticked_checkbox_is_a_checkbox_item_and_keeps_its_level(
            "not a list item");
 }
 
+/* On a page written before state bits, a parent paragraph with no state reads
+ * as ticked when its nested checkbox items are ticked by style alone. */
 static void without_state_bits_a_parent_reads_its_nested_items(void) {
   /* A page from before the state bits: the parent says nothing, its nested
    * item is ticked by style alone. */
@@ -751,6 +882,8 @@ static void without_state_bits_a_parent_reads_its_nested_items(void) {
 /* Fields cut short, and markers among the faces                       */
 /* ------------------------------------------------------------------ */
 
+/* A marker value that ends two bytes into its code yields no code, and the
+ * record keeps its text ab. */
 static void a_marker_code_cut_short_leaves_the_record_text(void) {
   /* The value ends two bytes into the code: no code, and `ab` stays. */
   rm_buf page, list = {0}, inner = {0}, items = {0}, text = {0}, position = {0};
@@ -795,10 +928,13 @@ static void a_marker_code_cut_short_leaves_the_record_text(void) {
   rm_edit_close(s);
 
   rm_buf bufs[] = {page, list, inner, items, text, position, value, item};
+
   for (size_t i = 0; i < sizeof bufs / sizeof *bufs; i += 1)
     rm_buf_free(&bufs[i]);
 }
 
+/* A text settings width whose float stops two bytes in is ignored and the
+ * legacy width is used. */
 static void a_settings_width_cut_short_leaves_the_legacy_one(void) {
   /* Tag 5 whose float stops two bytes in. */
   const record records[] = {{.id = {90, 1}, .left = {0, 0}, .text = "w"}};
@@ -820,8 +956,10 @@ static void a_settings_width_cut_short_leaves_the_legacy_one(void) {
       (uint32_t)page.bytes[at] | (uint32_t)page.bytes[at + 1] << 8 |
       (uint32_t)page.bytes[at + 2] << 16 | (uint32_t)page.bytes[at + 3] << 24;
   length += (uint32_t)added;
+
   for (size_t i = 0; i < 4; i += 1)
     page.bytes[at + i] = (uint8_t)(length >> (8 * i));
+
   rm_page* parsed = parse(page.bytes, page.count);
   RM_CHECK(parsed != nullptr && parsed->has_text &&
                parsed->text.has_column_width &&
@@ -833,11 +971,15 @@ static void a_settings_width_cut_short_leaves_the_legacy_one(void) {
   rm_buf_free(&page);
 }
 
+/* A highlight value that ends inside tag 7, with its author but no counter,
+ * still gives a highlight. */
 static void a_highlight_tail_cut_short_keeps_the_highlight(void) {
   /* The value ends inside tag 7: its author is there, its counter is not. */
   rm_buf rectangles = {0}, value = {0}, item = {0}, page;
   rm_write_varuint(&rectangles, 1);
+
   for (size_t i = 0; i < 4; i += 1) rm_write_f64(&rectangles, 10);
+
   rm_buf_append_byte(&value, 1);
   rm_write_tag(&value, 4, RM_TAG_BYTE4);
   rm_write_u32(&value, 14);
@@ -860,11 +1002,13 @@ static void a_highlight_tail_cut_short_keeps_the_highlight(void) {
   RM_CHECK(parsed != nullptr && parsed->highlight_count == 1 &&
                parsed->skipped_blocks == 0,
            "the highlight is read and nothing lost");
+
   if (parsed != nullptr && parsed->highlight_count == 1) {
     RM_CHECK(parsed->highlights[0].color == RM_COLOR_HIGHLIGHTER_BLUE &&
                  !parsed->highlights[0].has_argb,
              "its own colour, and none from past its value");
   }
+
   rm_page_free(parsed);
   rm_buf_free(&rectangles);
   rm_buf_free(&value);
@@ -903,6 +1047,8 @@ static void append_one_point_stroke(rm_buf* page, uint8_t version,
   rm_buf_free(&line);
 }
 
+/* The page holding one stroke of one point, written to the given version,
+ * parsed. */
 static rm_page* one_point_stroke(uint8_t version, const uint8_t* point,
                                  size_t point_size, const uint8_t* tail,
                                  size_t tail_size) {
@@ -942,6 +1088,8 @@ static void append_anchored_node(rm_buf* page, rm_crdt_id node, rm_crdt_id link,
   rm_buf_free(&value);
 }
 
+/* Handwriting anchored after an inline image counts the image as one character:
+ * past the image the pen stands at 2, past the following b at 3. */
 static void
 handwriting_anchored_at_and_past_an_inline_image_counts_it_as_one_character(
     void) {
@@ -979,6 +1127,7 @@ handwriting_anchored_at_and_past_an_inline_image_counts_it_as_one_character(
   RM_CHECK(parsed != nullptr && parsed->skipped_blocks == 0 &&
                parsed->stroke_count == 2 && parsed->anchored_strokes == 2,
            "two strokes, both anchored, nothing lost");
+
   if (parsed != nullptr && parsed->stroke_count == 2) {
     for (size_t i = 0; i < 2; i += 1) {
       const rm_stroke* stroke = &parsed->strokes[i];
@@ -992,14 +1141,17 @@ handwriting_anchored_at_and_past_an_inline_image_counts_it_as_one_character(
                stroke->has_anchor ? (int)stroke->anchor.offset : -1);
     }
   }
+
   rm_page_free(parsed);
   rm_buf_free(&point);
   rm_buf_free(&page);
 }
 
+/* Version-one stroke points whose speed is not a number read with speed 0. */
 static void a_version_one_speed_that_is_no_number_reads_as_nought(void) {
   const float speeds[] = {2.5f, FLT_MAX, INFINITY, NAN};
   const float expected[] = {10.0f, 0.0f, 0.0f, 0.0f};
+
   for (size_t i = 0; i < 4; i += 1) {
     rm_buf point = {0};
     rm_write_f32(&point, 1); /* x */
@@ -1012,12 +1164,14 @@ static void a_version_one_speed_that_is_no_number_reads_as_nought(void) {
     RM_CHECK(parsed != nullptr && parsed->stroke_count == 1 &&
                  parsed->strokes[0].point_count == 1,
              "case %zu: the stroke is drawn", i);
+
     if (parsed != nullptr && parsed->stroke_count == 1 &&
         parsed->strokes[0].point_count == 1) {
       float speed = parsed->strokes[0].points[0].speed;
       RM_CHECK(isfinite(speed) && speed == expected[i], "case %zu: speed %g", i,
                (double)speed);
     }
+
     rm_page_free(parsed);
     rm_buf_free(&point);
   }
@@ -1028,6 +1182,7 @@ static void a_version_one_speed_that_is_no_number_reads_as_nought(void) {
 static void a_version_one_pen_that_is_no_number_costs_its_stroke(void) {
   const float widths[] = {NAN, 3, FLT_MAX};
   const float pressures[] = {0.5f, INFINITY, 0.5f};
+
   for (size_t i = 0; i < 3; i += 1) {
     rm_buf point = {0};
     rm_write_f32(&point, 1);    /* x */
@@ -1045,6 +1200,8 @@ static void a_version_one_pen_that_is_no_number_costs_its_stroke(void) {
   }
 }
 
+/* A stroke whose source id ends after the author, before the counter, has no
+ * source. */
 static void a_source_id_cut_short_is_no_source(void) {
   rm_buf point = {0};
   rm_write_f32(&point, 1);
@@ -1060,11 +1217,13 @@ static void a_source_id_cut_short_is_no_source(void) {
   RM_CHECK(parsed != nullptr && parsed->stroke_count == 1 &&
                parsed->skipped_blocks == 0,
            "the stroke is kept");
+
   if (parsed != nullptr && parsed->stroke_count == 1) {
     RM_CHECK(!parsed->strokes[0].has_source_id, "and names no source");
     RM_CHECK(parsed->strokes[0].points[0].speed == 7,
              "its speed is the raw uint16");
   }
+
   rm_page_free(parsed);
 
   /* Whole, the same tail names its source. */
@@ -1116,6 +1275,8 @@ static void a_source_id_cut_short_is_no_source(void) {
   rm_buf_free(&point);
 }
 
+/* A deleted inline image record adds no character: the text still reads x then
+ * y. */
 static void a_deleted_inline_image_is_no_character(void) {
   const record records[] = {
       {.id = {20, 1}, .left = {0, 0}, .text = "x\n"},
@@ -1132,6 +1293,8 @@ static void a_deleted_inline_image_is_no_character(void) {
   rm_page_free(page);
 }
 
+/* An inline image between a bold-on and a bold-off marker is set in bold like
+ * the text around it. */
 static void an_inline_image_between_bold_marks_is_set_in_bold(void) {
   const record records[] = {
       {.id = {70, 1}, .left = {0, 0}, .text = "a"},
@@ -1149,6 +1312,7 @@ static void an_inline_image_between_bold_marks_is_set_in_bold(void) {
                (const char* const[]){"a\xEF\xBF\xBC"
                                      "b"},
                1, "bold image");
+
   if (page != nullptr && page->has_text && page->text.paragraph_count == 1) {
     const rm_paragraph* line = &page->text.paragraphs[0];
     RM_CHECK(line->face_count == 1 && line->faces[0].start == 1 &&
@@ -1156,6 +1320,7 @@ static void an_inline_image_between_bold_marks_is_set_in_bold(void) {
                  !line->faces[0].italic,
              "the image, and only it, is bold");
   }
+
   rm_page_free(page);
 }
 
@@ -1176,8 +1341,10 @@ static void a_later_text_block_that_fails_leaves_the_earlier_one(void) {
   rm_page* parsed = parse(page.bytes, page.count);
   const char* const lines[] = {"kept"};
   expect_lines(parsed, lines, 1, "a later broken text");
+
   if (parsed != nullptr)
     RM_CHECK_EQ_SIZE(parsed->skipped_blocks, 1, "the broken one is counted");
+
   rm_page_free(parsed);
   rm_buf_free(&page);
 }
@@ -1198,8 +1365,10 @@ static void a_text_list_that_runs_out_keeps_what_it_holds(void) {
   rm_page* parsed = parse(page.bytes, page.count);
   const char* const lines[] = {"abcd"};
   expect_lines(parsed, lines, 1, "a count past the records");
+
   if (parsed != nullptr)
     RM_CHECK_EQ_SIZE(parsed->skipped_blocks, 0, "and nothing is lost");
+
   rm_page_free(parsed);
 
   /* Extend with collision check, unrelated stroke edit, and public text
@@ -1249,11 +1418,13 @@ static void a_text_record_that_fails_inside_costs_the_list(void) {
   rm_page* parsed = parse(page.bytes, page.count);
   RM_CHECK(parsed != nullptr && parsed->has_text,
            "the block still reads as text");
+
   if (parsed != nullptr && parsed->has_text) {
     RM_CHECK(parsed->text.paragraph_count == 1 &&
                  parsed->text.paragraphs[0].text.length == 0,
              "with nothing typed in it");
   }
+
   rm_page_free(parsed);
 
   /* R222: unrelated stroke insertion succeeds preserving RootText verbatim,
@@ -1328,6 +1499,7 @@ static void a_tree_node_field_past_its_block_keeps_what_came_before(void) {
   rm_page* parsed = parse(page.bytes, page.count);
   RM_CHECK(parsed != nullptr && parsed->stroke_count == 1,
            "the stroke is drawn");
+
   if (parsed != nullptr && parsed->stroke_count == 1) {
     RM_CHECK(parsed->strokes[0].has_anchor &&
                  parsed->strokes[0].anchor.paragraph == 0 &&
@@ -1335,6 +1507,7 @@ static void a_tree_node_field_past_its_block_keeps_what_came_before(void) {
              "and fastened to the character read before the broken field");
     RM_CHECK_EQ_SIZE(parsed->skipped_blocks, 0, "the node is no loss");
   }
+
   rm_page_free(parsed);
   rm_buf_free(&point);
   rm_buf_free(&state);
@@ -1364,26 +1537,36 @@ static rm_page* sample_page(const char* name) {
   return page;
 }
 
+/* On the highlighter-blue-orange sample nothing is lost, and its two orange and
+ * three shader strokes keep palette index 9 with the full colour in argb. */
 static void
 a_sample_pages_blue_and_orange_highlighter_strokes_keep_their_colours(void) {
   rm_page* page = sample_page("highlighter-blue-orange.rm");
+
   if (page == nullptr) return;
+
   RM_CHECK_EQ_SIZE(page->skipped_blocks, 0, "nothing lost");
   size_t blue = 0, orange = 0, highlighter = 0, with_argb = 0, shader = 0,
          shader_ok = 0;
+
   for (size_t i = 0; i < page->stroke_count; i += 1) {
     const rm_stroke* stroke = &page->strokes[i];
+
     if (stroke->tool == RM_TOOL_HIGHLIGHTER_2) {
       highlighter += 1;
+
       if (stroke->color == RM_COLOR_HIGHLIGHTER_BLUE) blue += 1;
       if (stroke->color == RM_COLOR_HIGHLIGHTER_ORANGE) orange += 1;
       if (stroke->has_argb) with_argb += 1;
+
     } else if (stroke->tool == RM_TOOL_SHADER) {
       shader += 1;
+
       if (stroke->color == RM_COLOR_HIGHLIGHT && stroke->has_argb)
         shader_ok += 1;
     }
   }
+
   RM_CHECK_EQ_SIZE(blue, 2, "two blue");
   RM_CHECK_EQ_SIZE(orange, 2, "two orange");
   RM_CHECK_EQ_SIZE(with_argb, 0,
@@ -1395,18 +1578,24 @@ a_sample_pages_blue_and_orange_highlighter_strokes_keep_their_colours(void) {
   rm_page_free(page);
 }
 
+/* On the glyph-first-last sample two highlights read green with a black argb,
+ * the column is 740 wide and line 2 is a checkbox. */
 static void
 a_sample_pages_highlights_in_the_second_form_keep_their_explicit_colour(void) {
   rm_page* page = sample_page("glyph-first-last-text.rm");
+
   if (page == nullptr) return;
+
   RM_CHECK_EQ_SIZE(page->skipped_blocks, 0, "nothing lost");
   RM_CHECK_EQ_SIZE(page->highlight_count, 2, "two highlights");
+
   for (size_t i = 0; i < page->highlight_count; i += 1) {
     RM_CHECK(page->highlights[i].color == RM_COLOR_GREEN &&
                  page->highlights[i].has_argb &&
                  page->highlights[i].argb == 0xFF00'0000u,
              "highlight %zu: green, and black in argb", i);
   }
+
   /* The text's width, from the stamped settings, equal to the legacy copy. */
   RM_CHECK(page->has_text && page->text.has_column_width &&
                page->text.column_width == 740,
@@ -1419,19 +1608,26 @@ a_sample_pages_highlights_in_the_second_form_keep_their_explicit_colour(void) {
   rm_page_free(page);
 }
 
+/* On the checkbox-states sample the parents show the tablet's state (ticked
+ * when all nested items are, partial with a dash when some are, unticked
+ * otherwise) while keeping style 6; plain text carries no state. */
 static void a_sample_pages_checkboxes_are_shown_as_the_tablet_shows_them(void) {
   /* Two first-level items, each with two nested ones: under the first both
    * are ticked, under the second one of two. The tablet draws the first
    * parent ticked and struck through, the second with a dash — while both
    * keep style 6. */
   rm_page* page = sample_page("checkbox-states.rm");
+
   if (page == nullptr) return;
+
   RM_CHECK(page->has_text && page->text.paragraph_count >= 10,
            "ten lines at least");
+
   if (!page->has_text || page->text.paragraph_count < 10) {
     rm_page_free(page);
     return;
   }
+
   const rm_text_block* text = &page->text;
   const rm_paragraph* lines = text->paragraphs;
 
@@ -1459,43 +1655,56 @@ static void a_sample_pages_checkboxes_are_shown_as_the_tablet_shows_them(void) {
   RM_CHECK(lines[6].has_format && !lines[6].format.has_third &&
                !rm_paragraph_format_has_ticked_nested_items(&lines[6].format),
            "line 6 carries no state");
+
   for (size_t line = 6; line <= 9; line += 1) {
     RM_CHECK(rm_text_block_checkbox_state(text, line) == RM_CHECKBOX_UNTICKED,
              "line %zu unticked", line);
   }
+
   for (size_t line = 1; line <= 5; line += 1) {
     int expected = line == 1 || line == 3 ? 1 : 2;
     RM_CHECK(lines[line].has_format &&
                  rm_paragraph_format_level(&lines[line].format) == expected,
              "line %zu at level %d", line, expected);
   }
+
   rm_page_free(page);
 }
 
+/* On the shader-erased sample the four pieces of the cut shader stroke 1:17
+ * name it as their source, and every other stroke, including the separate
+ * shader stroke 1:16, names none. */
 static void
 the_pieces_of_an_erased_shader_stroke_name_the_stroke_they_were_cut_from(void) {
   /* A shader stroke `1:17` cut by the eraser, one of its pieces cut again; a
    * separate shader stroke `1:16` beside it; later shader strokes in another
    * colour; ballpoint lines over them. */
   rm_page* page = sample_page("shader-erased.rm");
+
   if (page == nullptr) return;
+
   RM_CHECK_EQ_SIZE(page->skipped_blocks, 0, "nothing lost");
   const rm_item_id source = {.author = 1, .counter = 17};
   size_t pieces = 0, pieces_shader = 0, without = 0;
+
   for (size_t i = 0; i < page->stroke_count; i += 1) {
     const rm_stroke* stroke = &page->strokes[i];
+
     if (!stroke->has_source_id) {
       without += 1;
     } else if (rm_item_id_equal(stroke->source_id, source)) {
       pieces += 1;
+
       if (stroke->tool == RM_TOOL_SHADER) pieces_shader += 1;
     }
+
     if (rm_item_id_equal(stroke->id,
                          (rm_item_id){.author = 1, .counter = 16})) {
       RM_CHECK(!stroke->has_source_id,
                "the separate shader stroke names no source");
     }
   }
+
   RM_CHECK_EQ_SIZE(pieces, 4, "four pieces of 1:17");
   RM_CHECK_EQ_SIZE(pieces_shader, pieces, "every piece a shader");
   /* Every other stroke carries none. */
@@ -1503,28 +1712,39 @@ the_pieces_of_an_erased_shader_stroke_name_the_stroke_they_were_cut_from(void) {
   rm_page_free(page);
 }
 
+/* A ballpoint page keeps the speed field of its points as whole numbers,
+ * because the tablet thins the second ballpoint's ink by it. */
 static void a_ballpoint_stroke_keeps_the_pens_speed(void) {
   /* The tablet thins the second ballpoint's ink by the speed field, so the
    * reader must keep it — whole numbers, as the uint16 was written. */
   rm_page* page = sample_page("shader-erased.rm");
+
   if (page == nullptr) return;
+
   size_t points = 0, moving = 0, whole = 0;
+
   for (size_t i = 0; i < page->stroke_count; i += 1) {
     const rm_stroke* stroke = &page->strokes[i];
+
     if (stroke->tool != RM_TOOL_BALLPOINT_2) continue;
+
     for (size_t p = 0; p < stroke->point_count; p += 1) {
       float speed = stroke->points[p].speed;
       points += 1;
+
       if (speed > 0) moving += 1;
       if (speed >= 0 && speed <= 65535 && roundf(speed) == speed) whole += 1;
     }
   }
+
   RM_CHECK(points > 0, "the page has ballpoint points");
   RM_CHECK(moving > 0, "some of them with a speed");
   RM_CHECK_EQ_SIZE(whole, points, "every speed a whole uint16");
   rm_page_free(page);
 }
 
+/* Records that sit between the same neighbours (here brave and Oh,) are placed
+ * by the tie rules, so the text reads Oh, Hello brave world. */
 static void text_ties_resume_sibling_branches(void) {
   const record rows[] = {
       {.id = {20, 1}, .text = "Hello "},
@@ -1538,6 +1758,9 @@ static void text_ties_resume_sibling_branches(void) {
   rm_page_free(page);
 }
 
+/* Records linked only through right neighbours form the chain C, B, A;
+ * replacing the first scalar of that chain through the editor keeps the chain
+ * intact. */
 static void transitive_text_neighbours(void) {
   const record rows[] = {{.id = {100, 1}, .text = "A"},
                          {.id = {200, 1}, .right = {100, 1}, .text = "B"},
@@ -1562,6 +1785,8 @@ static void transitive_text_neighbours(void) {
   rm_buf_free(&file);
 }
 
+/* Neighbours are found across groups of records that share a left link, and
+ * replacing the first scalar of such a chain keeps the groups' order. */
 static void text_neighbours_across_left_groups(void) {
   const record rows[] = {
       {.id = {100, 1}, .text = "A"},
@@ -1588,12 +1813,15 @@ static void text_neighbours_across_left_groups(void) {
   rm_buf_free(&file);
 }
 
+/* The page of the session's current revision, parsed. */
 static rm_page* session_page(rm_edit_session* session) {
   size_t size;
   const uint8_t* data = rm_edit_bytes(session, &size);
   return parse(data, size);
 }
 
+/* Inserting a scalar between two others places it by its interior neighbours,
+ * and removing the last scalar leaves the rest in order. */
 static void interior_neighbours_order_scalar_edits(void) {
   record rows[] = {
       {.id = {100, 1}, .text = "ABCD"},
@@ -1616,6 +1844,9 @@ static void interior_neighbours_order_scalar_edits(void) {
   rm_buf_free(&b);
 }
 
+/* Anchor registers for the character and the horizontal position each follow
+ * their own stamp, in either file order, and a stale anchor does not block
+ * deleting a character. */
 static void anchor_registers_follow_independent_stamps(void) {
   for (int reverse = 0; reverse < 2; reverse++) {
     rm_buf b;
@@ -1624,6 +1855,7 @@ static void anchor_registers_follow_independent_stamps(void) {
     append_root_text(&b, &row, 1, 936, NAN);
     append_layer(&b);
     rm_crdt_id node = {41, 1};
+
     for (int j = 0; j < 2; j++) {
       bool newer = (j == reverse);
       rm_buf state = {0}, target = {0};
@@ -1637,11 +1869,13 @@ static void anchor_registers_follow_independent_stamps(void) {
       rm_buf_free(&state);
       rm_buf_free(&target);
     }
+
     uint8_t point[14] = {0};
     append_one_point_stroke(&b, 2, node, (rm_crdt_id){43, 1}, point, 14,
                             nullptr, 0);
     rm_edit_session* s = nullptr;
     RM_CHECK(rm_edit_open(b.bytes, b.count, &s, nullptr) == RM_OK, "open");
+
     for (int step = 0; step < 2; step++) {
       rm_page* p = session_page(s);
       RM_CHECK(p && !p->skipped_blocks && p->anchored_strokes == 1 &&
@@ -1651,11 +1885,13 @@ static void anchor_registers_follow_independent_stamps(void) {
                    p->strokes[0].anchor.origin_x == 9,
                "winning horizontal");
       rm_page_free(p);
+
       if (!step)
         RM_CHECK(rm_edit_replace_text(s, 2, 1, "Q", (rm_item_id){1, 901},
                                       nullptr) == RM_OK,
                  "replace C");
     }
+
     RM_CHECK(rm_edit_replace_text(s, 0, 1, "", (rm_item_id){1, 902}, nullptr) ==
                  RM_OK,
              "stale anchor permits deletion");
@@ -1664,6 +1900,8 @@ static void anchor_registers_follow_independent_stamps(void) {
   }
 }
 
+/* A child with no link of its own is visible or hidden as its layer is: hiding
+ * the layer hides it, and undoing the hide shows it again. */
 static void unlinked_children_inherit_layer_visibility(void) {
   for (int image = 0; image < 2; image++) {
     char path[1024];
@@ -1672,14 +1910,19 @@ static void unlinked_children_inherit_layer_visibility(void) {
     uint8_t* data =
         image ? rm_damaged_image_page(&size) : rm_test_read_file(path, &size);
     RM_CHECK(data, "load fixture");
+
     if (!data) continue;
+
     rm_buf b, event = {0}, parent_field = {0};
     start_page(&b);
     rm_reader in = {.data = data, .size = size, .offset = RM_HEADER_LENGTH};
     rm_crdt_id child = {110, 1}, parent = {0};
+
     while (rm_reader_remaining(&in) >= 8) {
       rm_block_header h;
+
       if (rm_read_block_header(&in, &h) != RM_OK) break;
+
       if (h.type == (image ? 15 : 3)) {
         rm_reader body = in;
         body.size = h.end;
@@ -1695,6 +1938,7 @@ static void unlinked_children_inherit_layer_visibility(void) {
         rm_buf_append(&b, data + h.start, h.end - h.start);
       in.offset = h.end;
     }
+
     rm_write_id(&event, 1, child);
     rm_write_id(&event, 2, RM_CRDT_NONE);
     rm_write_tag(&event, 3, RM_TAG_BYTE1);
@@ -1704,6 +1948,7 @@ static void unlinked_children_inherit_layer_visibility(void) {
     rm_write_top_block(&b, 1, 1, 1, event.bytes, event.count);
     rm_edit_session* s = nullptr;
     RM_CHECK(rm_edit_open(b.bytes, b.count, &s, nullptr) == RM_OK, "open");
+
     for (int stage = 0; stage < 3; stage++) {
       rm_page* p = session_page(s);
       RM_CHECK(
@@ -1712,6 +1957,7 @@ static void unlinked_children_inherit_layer_visibility(void) {
               p->image_count == (size_t)(image && stage != 1),
           "visibility at stage %d", stage);
       rm_page_free(p);
+
       if (stage == 0)
         RM_CHECK(rm_edit_set_node_visible(s, rm_item_id_of(parent),
                                           (rm_item_id){1, 900100}, false,
@@ -1719,6 +1965,7 @@ static void unlinked_children_inherit_layer_visibility(void) {
                  "hide layer");
       if (stage == 1) RM_CHECK(rm_edit_undo(s), "undo hide");
     }
+
     rm_edit_close(s);
     rm_buf_free(&event);
     rm_buf_free(&parent_field);
@@ -1727,9 +1974,279 @@ static void unlinked_children_inherit_layer_visibility(void) {
   }
 }
 
+/* A SceneInfo with tag 7 before tag 6 still yields the column width, and an
+ * edit leaves the ink and the SceneInfo bytes unchanged. */
+static void paper_pro_first_column(void) {
+  rm_buf page, info = {0};
+  start_page(&page);
+  append_layer(&page);
+  const uint8_t point[14] = {0}, rect[32] = {0}, wide = 2;
+  append_one_point_stroke(&page, 2, LAYER, rm_crdt_make(1, 30), point,
+                          sizeof point, nullptr, 0);
+  rm_crdt_id stamp = rm_crdt_make(1, 50);
+  rm_subblock_mark layer = rm_buf_begin_subblock(&info, 1);
+  rm_write_id(&info, 1, stamp);
+  rm_write_id(&info, 2, LAYER);
+  rm_buf_end_subblock(&info, layer);
+  rm_write_stamped_u8(&info, 2, stamp, 1);
+  rm_write_stamped_u8(&info, 3, stamp, 1);
+  rm_subblock_mark canvas = rm_buf_begin_subblock(&info, 7);
+  rm_write_f64(&info, 1620);
+  rm_write_f64(&info, 2160);
+  rm_buf_end_subblock(&info, canvas);
+  rm_write_stamped_block(&info, 6, stamp, rect, sizeof rect);
+  rm_write_stamped_block(&info, 9, stamp, &wide, 1);
+  rm_write_top_block(&page, RM_BLOCK_SCENE_INFO, 1, 1, info.bytes, info.count);
+  rm_edit_session* session = nullptr;
+  RM_CHECK(rm_edit_open(page.bytes, page.count, &session, nullptr) == RM_OK,
+           "open ink-only page");
+  RM_CHECK(rm_edit_replace_text(session, 0, 0, "X", (rm_item_id){1, 901},
+                                nullptr) == RM_OK,
+           "first text");
+  rm_page* parsed = session_page(session);
+  RM_CHECK(
+      parsed && parsed->stroke_count == 1 && parsed->has_text &&
+          parsed->text.column_width == rm_text_column_width(RM_COLUMN_WIDE),
+      "wide column after 7,6");
+  size_t size;
+  const uint8_t* bytes = rm_edit_bytes(session, &size);
+  RM_CHECK(size > page.count && !memcmp(bytes, page.bytes, page.count),
+           "ink and SceneInfo unchanged through tag 9");
+  rm_page_free(parsed);
+  rm_edit_close(session);
+  rm_buf_free(&info);
+  rm_buf_free(&page);
+}
+
+/* Outside what the captures show the roots keep their file order: an
+ * empty second root, a run of drops, a right link, a cycle through a drop,
+ * an AuthorIds entry that is not field 0. */
+static void independent_roots_outside_the_captures(void) {
+  const record chain[4] = {
+      {.id = {.counter = 50, .author = 1}, .text = "A"},
+      {.id = {.counter = 30, .author = 1},
+       .left = {.counter = 50, .author = 1},
+       .text = "B"},
+      {.id = {.counter = 20, .author = 1},
+       .left = {.counter = 30, .author = 1},
+       .text = "C"},
+      {.id = {.counter = 60, .author = 1},
+       .left = {.counter = 20, .author = 1},
+       .text = "D"},
+  };
+  rm_buf page;
+  start_page(&page);
+  append_root_text(&page, chain, 4, 936, NAN);
+  append_root_text(&page, nullptr, 0, 936, NAN);
+  rm_page* parsed = parse(page.bytes, page.count);
+  expect_lines(parsed, (const char*[]){"ABCD"}, 1, "an empty second root");
+  RM_CHECK(parsed && parsed->skipped_blocks == 0, "empty root loses nothing");
+  rm_page_free(parsed);
+  const record y = {.id = {.counter = 40, .author = 1}, .text = "Y"};
+  append_root_text(&page, &y, 1, 936, NAN);
+  parsed = parse(page.bytes, page.count);
+  expect_lines(parsed, (const char*[]){"ABCDY"}, 1, "a run of drops");
+  rm_page_free(parsed);
+  rm_buf_free(&page);
+
+  const record pinned[2] = {
+      {.id = {.counter = 50, .author = 1},
+       .right = {.counter = 30, .author = 1},
+       .text = "A"},
+      {.id = {.counter = 30, .author = 1},
+       .left = {.counter = 50, .author = 1},
+       .text = "B"},
+  };
+  start_page(&page);
+  append_root_text(&page, pinned, 2, 936, NAN);
+  append_root_text(&page, &y, 1, 936, NAN);
+  parsed = parse(page.bytes, page.count);
+  expect_lines(parsed, (const char*[]){"ABY"}, 1, "a right link");
+  RM_CHECK(parsed && parsed->skipped_blocks == 0, "right link loses nothing");
+  rm_page_free(parsed);
+  rm_buf_free(&page);
+
+  const record cycle[2] = {
+      {.id = {.counter = 50, .author = 1},
+       .left = {.counter = 30, .author = 1},
+       .text = "A"},
+      {.id = {.counter = 30, .author = 1},
+       .left = {.counter = 50, .author = 1},
+       .text = "B"},
+  };
+  start_page(&page);
+  append_root_text(&page, cycle, 2, 936, NAN);
+  append_root_text(&page, &y, 1, 936, NAN);
+  parsed = parse(page.bytes, page.count);
+  expect_lines(parsed, (const char*[]){"YBA"}, 1, "a cycle through a drop");
+  RM_CHECK(parsed && parsed->skipped_blocks == 1, "the cycle is counted");
+  rm_page_free(parsed);
+  rm_buf_free(&page);
+
+  char path[1024];
+  snprintf(path, sizeof path, "%s/roots/e3.rm", RM_FIXTURE_DIR);
+  size_t n = 0;
+  uint8_t* data = rm_test_read_file(path, &n);
+  RM_CHECK(data, "e3 reads");
+
+  if (!data) return;
+
+  /* Author 2's entry: tag, length, 16, then sixteen 0xee. */
+  size_t at = 0;
+
+  for (size_t i = 6; i + 17 <= n && !at; i++) {
+    if (data[i] != 0x10) continue;
+
+    size_t k = 1;
+
+    while (k <= 16 && data[i + k] == 0xee) k++;
+
+    if (k == 17) at = i - 5;
+  }
+
+  RM_CHECK(at && data[at] == 0x0c, "e3 names author 2 in field 0");
+
+  if (at) data[at] = 0x1c;
+
+  parsed = parse(data, n);
+  expect_lines(parsed, (const char*[]){"A2 SHOWNA1 "}, 1,
+               "an entry outside field 0 leaves author 2 unnamed");
+  rm_page_free(parsed);
+  free(data);
+}
+
+/* Pages opened on a Paper Pro Move 3.30: each fixture in roots/ must read as
+ * the text the tablet showed, with nothing lost. tests/fixtures/roots/README.md
+ * lists what each page holds. */
+static void independent_root_captures(void) {
+  static const struct {
+    const char* name;
+    const char* text;
+  } cases[] = {
+      {"a", "SHOWNEARLIER "},  {"b", "EARLIER SHOWN"},
+      {"c", "SHOWNEARLIER "},  {"d1", "SHOWNY X1 X3 "},
+      {"d2", "SHOWNX1 Y X3 "}, {"e1", "A2 SHOWNA1 "},
+      {"e2", "A2 SHOWNA1 "},   {"e3", "SHOWNA1 A2 "},
+      {"e4", "A2 SHOWNA1 "},   {"f", "SHOWNX1 X2 X3 Y "},
+  };
+
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+    char path[1024];
+    snprintf(path, sizeof path, "%s/roots/%s.rm", RM_FIXTURE_DIR,
+             cases[i].name);
+    size_t n = 0;
+    uint8_t* data = rm_test_read_file(path, &n);
+    RM_CHECK(data, "%s reads", cases[i].name);
+
+    if (!data) continue;
+
+    rm_page* page = parse(data, n);
+    expect_lines(page, &cases[i].text, 1, cases[i].name);
+    RM_CHECK(page && page->skipped_blocks == 0, "%s loses nothing",
+             cases[i].name);
+    rm_page_free(page);
+    free(data);
+  }
+}
+
+/* Pages whose roots repeat the same records are read to a pinned text,
+ * identifier order and loss count, and the editor accepts or refuses each as
+ * expected. */
+static void repeated_root_captures(void) {
+  /* Counters in display order. X belongs to author 3, all others to 2.
+   * For rejected captures the preview is our deterministic fallback. */
+  static const struct {
+    const char* name;
+    const char* text;
+    uint8_t counters[6];
+    size_t lost;
+    rm_status open_status;
+  } cases[] = {
+      {"different-left-0", "ABCD", {40, 41, 42, 43}, 1, RM_ERR_INCOMPLETE_PAGE},
+      {"different-left-1", "ABCD", {40, 41, 42, 43}, 1, RM_ERR_INCOMPLETE_PAGE},
+      {"extra-middle-1",
+       "ABXCD",
+       {42, 43, 47, 40, 41},
+       1,
+       RM_ERR_INCOMPLETE_PAGE},
+      {"extra-same-0", "ABCD", {42, 43, 40, 41}, 1, RM_ERR_INCOMPLETE_PAGE},
+      {"extra-same-1", "CQAB", {40, 41, 42, 43}, 1, RM_ERR_INCOMPLETE_PAGE},
+      {"mid-erased-0", "AD", {40, 43}, 1, RM_ERR_INCOMPLETE_PAGE},
+      {"mid-erased-1", "AD", {40, 43}, 1, RM_ERR_INCOMPLETE_PAGE},
+      {"new-mid-1", "ABXCD", {40, 41, 44, 42, 43}, 1, RM_ERR_INCOMPLETE_PAGE},
+      {"new-tail-1", "ABCDX", {40, 41, 42, 43, 44}, 0, RM_OK},
+      {"partial-other-0", "ABCD", {40, 41, 42, 43}, 1, RM_ERR_INCOMPLETE_PAGE},
+      {"partial-other-1", "APQD", {40, 41, 42, 43}, 1, RM_ERR_INCOMPLETE_PAGE},
+      {"partial-same-0", "ABCD", {40, 41, 42, 43}, 0, RM_OK},
+      {"partial-same-1", "ABCD", {40, 41, 42, 43}, 0, RM_OK},
+      {"partial-wider-0", "ABCDEF", {40, 41, 42, 43, 44, 45}, 0, RM_OK},
+      {"partial-wider-1",
+       "ABCDEF",
+       {40, 41, 42, 43, 44, 45},
+       1,
+       RM_ERR_INCOMPLETE_PAGE},
+      {"pin-order-3-1", "ZQAB", {43, 40, 41, 42}, 0, RM_OK},
+      {"pin-order-3-2", "ZQAB", {43, 40, 41, 42}, 0, RM_OK},
+  };
+
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+    const char* name = cases[i].name;
+    char path[1024];
+    snprintf(path, sizeof path, "%s/weft/%s.rm", RM_FIXTURE_DIR, name);
+    size_t n = 0;
+    uint8_t* data = rm_test_read_file(path, &n);
+    RM_CHECK(data, "%s reads", name);
+
+    if (!data) continue;
+
+    rm_page* page = parse(data, n);
+    expect_lines(page, &cases[i].text, 1, name);
+    RM_CHECK(page && page->skipped_blocks == cases[i].lost, "%s loss", name);
+    rm_page_free(page);
+    rmi_scene scene;
+    rm_status status = rmi_scene_read_blocks_ex(data, n, true, &scene, nullptr);
+    RM_CHECK(status == RM_OK, "%s flat map", name);
+
+    if (status == RM_OK) {
+      size_t len = strlen(cases[i].text);
+      RM_CHECK(scene.text.flat_ids.count == len, "%s ID count", name);
+
+      for (size_t j = 0; j < len && j < scene.text.flat_ids.count; j++) {
+        rm_crdt_id* id = rm_vec_at(&scene.text.flat_ids, j);
+        RM_CHECK(id->author == (cases[i].text[j] == 'X' ? 3 : 2) &&
+                     id->counter == cases[i].counters[j],
+                 "%s ID %zu", name, j);
+      }
+
+      rmi_scene_destroy(&scene);
+    }
+
+    rm_edit_session* session = nullptr;
+    status = rm_edit_open(data, n, &session, nullptr);
+    RM_CHECK(status == cases[i].open_status &&
+                 (session != nullptr) == (cases[i].open_status == RM_OK),
+             "%s edit open", name);
+
+    if (session) {
+      RM_CHECK(rm_edit_replace_text(session, 0, 0, "!", (rm_item_id){2, 900},
+                                    nullptr) == RM_ERR_UNVERIFIED,
+               "%s refuse text", name);
+      size_t size;
+      const uint8_t* bytes = rm_edit_bytes(session, &size);
+      RM_CHECK(size == n && !memcmp(bytes, data, n), "%s unchanged", name);
+      rm_edit_close(session);
+    }
+
+    free(data);
+  }
+}
+
+/* Of two SceneInfo blocks with different stamps, the newer one decides the
+ * template and document visibility and the column width (wide). */
 static void scene_preferences_follow_stamps(void) {
   rm_buf b;
   start_page(&b);
+
   for (uint64_t i = 0; i < 2; i++) {
     rm_crdt_id stamp = rm_crdt_make(1, 50 - i);
     uint8_t setting = i ? 0 : 2;
@@ -1740,6 +2257,7 @@ static void scene_preferences_follow_stamps(void) {
     rm_write_top_block(&b, 13, 1, 1, scene.bytes, scene.count);
     rm_buf_free(&scene);
   }
+
   rm_edit_session* s = nullptr;
   RM_CHECK(rm_edit_open(b.bytes, b.count, &s, nullptr) == RM_OK, "open scene");
   RM_CHECK(rm_edit_replace_text(s, 0, 0, "X", (rm_item_id){1, 901}, nullptr) ==
@@ -1755,6 +2273,9 @@ static void scene_preferences_follow_stamps(void) {
   rm_buf_free(&b);
 }
 
+/* The column width of a newly created root follows the newest layout setting:
+ * 936 for settings 0 and 3, 1152 for setting 4, and an older stamped 0 does not
+ * override a newer one. */
 static void preferred_layout_defaults_follow_the_winning_mode(void) {
   for (int mode = 0; mode < 3; mode++) {
     rm_buf b, info = {0}, screen = {0};
@@ -1766,12 +2287,14 @@ static void preferred_layout_defaults_follow_the_winning_mode(void) {
     rm_write_stamped_block(&info, 9, mode ? rm_crdt_make(1, 100) : RM_CRDT_NONE,
                            &setting, 1);
     rm_write_top_block(&b, 13, 1, 1, info.bytes, info.count);
+
     if (mode) {
       info.count = 0;
       setting = 0;
       rm_write_stamped_block(&info, 9, rm_crdt_make(1, 50), &setting, 1);
       rm_write_top_block(&b, 13, 1, 1, info.bytes, info.count);
     }
+
     rm_edit_session* s = nullptr;
     RM_CHECK(rm_edit_open(b.bytes, b.count, &s, nullptr) == RM_OK,
              "open scene");
@@ -1789,12 +2312,16 @@ static void preferred_layout_defaults_follow_the_winning_mode(void) {
   }
 }
 
+/* An attachment map row that carries the stale name stale.png does not rename
+ * the image: it reads under 0a418e1a-1111-4222-8333-444455556666.png. */
 static void attachment_name_follows_stamp(void) {
   size_t n;
   uint8_t* data = rm_damaged_image_page(&n);
   rm_buf b = {0}, name = {0}, row = {0}, rows = {0}, map = {0};
   rm_buf_append(&b, data, n);
+
   for (uint8_t i = 0; i < 16; i++) rm_buf_append_byte(&row, i);
+
   rm_write_string(&name, "stale.png");
   rm_write_stamped_block(&row, 1, rm_crdt_make(1, 1), name.bytes, name.count);
   rm_write_varuint(&rows, 1);
@@ -1803,10 +2330,12 @@ static void attachment_name_follows_stamp(void) {
   rm_write_top_block(&b, 14, 1, 1, map.bytes, map.count);
   rm_page* p = parse(b.bytes, b.count);
   RM_CHECK(p && p->image_count == 1, "image");
+
   if (p && p->image_count)
     RM_CHECK_EQ_STR(p->images[0].file.bytes, p->images[0].file.length,
                     "0a418e1a-1111-4222-8333-444455556666.png",
                     "attachment name");
+
   rm_page_free(p);
   free(data);
   rm_buf_free(&b);
@@ -1816,12 +2345,15 @@ static void attachment_name_follows_stamp(void) {
   rm_buf_free(&map);
 }
 
+/* The paragraph style and the width are each taken from the register with the
+ * newest stamp. */
 static void paragraph_style_and_width_follow_stamps(void) {
   rm_buf b, root = {0}, lists = {0}, entries = {0}, styles = {0},
             position = {0};
   start_page(&b);
   rm_write_varuint(&entries, 2);
   rm_write_id(&root, 1, RM_CRDT_NONE);
+
   for (uint64_t i = 0; i < 2; i++) {
     rm_crdt_id stamp = rm_crdt_make(1, 20 - i);
     uint8_t format[] = {0x11, (uint8_t)(i ? 1 : 3)};
@@ -1833,6 +2365,7 @@ static void paragraph_style_and_width_follow_stamps(void) {
     rm_write_block(&root, 5, settings.bytes, settings.count);
     rm_buf_free(&settings);
   }
+
   rm_write_block(&styles, 1, entries.bytes, entries.count);
   rm_write_block(&lists, 2, styles.bytes, styles.count);
   rm_write_block(&root, 2, lists.bytes, lists.count);
@@ -1853,6 +2386,8 @@ static void paragraph_style_and_width_follow_stamps(void) {
   rm_buf_free(&position);
 }
 
+/* Append a stroke item with this id between the neighbours `left` and `right`;
+ * zero means none. */
 static void append_ordered_stroke(rm_buf* page, uint64_t id, uint64_t left,
                                   uint64_t right) {
   rm_draft_point point = rm_draft_point_make(0, 0);
@@ -1866,6 +2401,9 @@ static void append_ordered_stroke(rm_buf* page, uint64_t id, uint64_t left,
   rm_buf_free(&body);
 }
 
+/* Scene neighbours are found even when they sit inside deleted ranges: a stroke
+ * between deleted positions comes before a later one, and siblings tied at the
+ * last id of a compact tombstone keep the scene tie-break. */
 static void scene_neighbours_inside_deleted_ranges(void) {
   rm_buf b, tomb = {0};
   start_page(&b);
@@ -1895,6 +2433,8 @@ static void scene_neighbours_inside_deleted_ranges(void) {
   rm_buf_free(&tomb);
 }
 
+/* In a scene chain that is disconnected, an item still honours the left
+ * neighbour it does know. */
 static void disconnected_scene_chains_honor_known_neighbours(void) {
   rm_buf b;
   start_page(&b);
@@ -1907,9 +2447,11 @@ static void disconnected_scene_chains_honor_known_neighbours(void) {
   rm_buf_free(&b);
 }
 
+/* A stamped sheet size takes precedence over the legacy sheet size. */
 static void stamped_sheet_size_overrides_legacy_size(void) {
   rm_buf b;
   start_page(&b);
+
   for (uint64_t i = 0; i < 2; i++) {
     rm_buf scene = {0}, size = {0};
     rm_write_f64(&size, 100);
@@ -1924,6 +2466,7 @@ static void stamped_sheet_size_overrides_legacy_size(void) {
     rm_buf_free(&scene);
     rm_buf_free(&size);
   }
+
   rm_page* p = parse(b.bytes, b.count);
   RM_CHECK(p && p->has_paper_size && p->paper_size.width == 800 &&
                p->paper_size.height == 1200,
@@ -1932,6 +2475,8 @@ static void stamped_sheet_size_overrides_legacy_size(void) {
   rm_buf_free(&b);
 }
 
+/* A stale group link does not make ordered strokes fall back to file order, and
+ * the stale link of a moved group is not a live insertion neighbour. */
 static void stale_group_links_do_not_discard_sibling_order(void) {
   rm_buf b, event = {0}, placement = {0};
   start_page(&b);
@@ -1969,17 +2514,21 @@ static void stale_group_links_do_not_discard_sibling_order(void) {
   rm_buf_free(&placement);
 }
 
+/* When a node field is repeated the newest stamp wins: the newest visibility
+ * hides the layer, and a stale edit is refused in either field order. */
 static void repeated_node_fields_use_the_winning_stamp(void) {
   for (int order = 0; order < 2; order++) {
     rm_buf b, state = {0};
     start_page(&b);
     append_layer(&b);
     rm_write_id(&state, 1, LAYER);
+
     for (int i = 0; i < 2; i++) {
       bool latest = i == order;
       rm_write_stamped_u8(&state, 3, rm_crdt_make(1, latest ? 30 : 20),
                           !latest);
     }
+
     rm_write_top_block(&b, 2, 1, 1, state.bytes, state.count);
     rm_edit_session* s = nullptr;
     RM_CHECK(rm_edit_open(b.bytes, b.count, &s, nullptr) == RM_OK, "open");
@@ -1999,10 +2548,14 @@ static void repeated_node_fields_use_the_winning_stamp(void) {
   }
 }
 
+/* A stroke with a NaN starting length parses cleanly and a transform normalises
+ * it to 0.0; partial and full cuts of it succeed (leaving one point or deleting
+ * the stroke) and undo, as a finite control does. */
 static void nonfinite_stroke_starting_length_is_kept_and_normalized(void) {
   rm_buf b, value = {0}, pts = {0}, line = {0};
   start_page(&b);
   append_layer(&b);
+
   for (int i = 0; i < 2; ++i) {
     rm_write_f32(&pts, (float)i * 10.0f);
     rm_write_f32(&pts, 0.0f);
@@ -2011,6 +2564,7 @@ static void nonfinite_stroke_starting_length_is_kept_and_normalized(void) {
     rm_buf_append_byte(&pts, 0);
     rm_buf_append_byte(&pts, 6);
   }
+
   rm_buf_append_byte(&value, 0x03);
   rm_write_tag(&value, 1, RM_TAG_BYTE4);
   rm_write_u32(&value, RM_TOOL_FINELINER_2);
@@ -2051,13 +2605,17 @@ static void nonfinite_stroke_starting_length_is_kept_and_normalized(void) {
   const uint8_t* bytes = rm_edit_bytes(s, &sz);
   rm_reader r = {.data = bytes, .size = sz, .offset = RM_HEADER_LENGTH};
   bool found_zero_start = false;
+
   while (rm_reader_remaining(&r) >= 8) {
     rm_block_header hdr;
+
     if (rm_read_block_header(&r, &hdr) != RM_OK) break;
+
     if (hdr.type == RM_BLOCK_SCENE_LINE_ITEM) {
       rm_reader body = r;
       body.size = hdr.end;
       rm_item_preamble pre;
+
       if (rm_parse_item_preamble(&body, &pre) == RM_OK && !pre.deleted &&
           rm_match_tag(&body, 6, RM_TAG_LENGTH4)) {
         rm_reader val;
@@ -2065,6 +2623,7 @@ static void nonfinite_stroke_starting_length_is_kept_and_normalized(void) {
         uint32_t u32 = 0;
         double d = 0;
         float start = -1.0f;
+
         if (rm_read_subblock(&body, &val) == RM_OK &&
             rm_read_u8(&val, &kind) == RM_OK &&
             rm_expect_tag(&val, 1, RM_TAG_BYTE4) == RM_OK &&
@@ -2079,8 +2638,10 @@ static void nonfinite_stroke_starting_length_is_kept_and_normalized(void) {
         }
       }
     }
+
     r.offset = hdr.end;
   }
+
   RM_CHECK(found_zero_start, "normalized starting length is 0.0");
 
   /* In-range partial cut (0, 1) and full cut (0, 2) on fresh copies (R70). */
@@ -2138,6 +2699,8 @@ static void nonfinite_stroke_starting_length_is_kept_and_normalized(void) {
   rm_buf_free(&line);
 }
 
+/* A deleted stroke or highlighter stroke that still carries a payload stays a
+ * tombstone: it is not drawn, not returned and not counted as skipped. */
 static void deleted_scene_items_with_payload_stay_tombstones(void) {
   rm_buf b, value = {0}, pts = {0}, line = {0};
   start_page(&b);
@@ -2185,6 +2748,9 @@ static void deleted_scene_items_with_payload_stay_tombstones(void) {
   rm_buf_free(&line);
 }
 
+/* Image blocks with a bare 16-byte key starting with 0x2C or 0x1F, or a stamped
+ * unwrapped key, resolve their attachment names without colliding with an
+ * unused id, and an oversized key is handled. */
 static void bare_image_key_starting_with_0x2c_and_oversized_key(void) {
   rm_buf b, node = {0}, grp = {0}, gval = {0}, map = {0}, rows = {0}, row = {0},
             name = {0}, img = {0}, val = {0}, verts = {0};
@@ -2211,6 +2777,7 @@ static void bare_image_key_starting_with_0x2c_and_oversized_key(void) {
    *  k=2: stamped unwrapped 16-byte key (tag 1 stamp + 16 raw bytes). */
   const uint8_t prefixes[3] = {0x2Cu, 0x1Fu, 0x44u};
   rm_write_varuint(&verts, 16);
+
   for (int i = 0; i < 4; ++i) {
     float x = (i == 1 || i == 2) ? 10.0f : 0.0f;
     float y = (i >= 2) ? 10.0f : 0.0f;
@@ -2219,11 +2786,14 @@ static void bare_image_key_starting_with_0x2c_and_oversized_key(void) {
     rm_write_f32(&verts, i == 1 || i == 2 ? 1.0f : 0.0f);
     rm_write_f32(&verts, i >= 2 ? 1.0f : 0.0f);
   }
+
   const char* names[3] = {"bare2c.png", "bare1f.png", "stamped_bare.png"};
+
   for (size_t k = 0; k < 3; ++k) {
     uint8_t kbuf[16];
     memset(kbuf, (int)(0x33u + k), sizeof(kbuf));
     kbuf[0] = prefixes[k];
+
     if (k == 1) {
       kbuf[1] = 1;
       kbuf[2] = 77;
@@ -2245,6 +2815,7 @@ static void bare_image_key_starting_with_0x2c_and_oversized_key(void) {
     val.count = 0;
     img.count = 0;
     rm_buf_append_byte(&val, 0x07);
+
     if (k == 2) {
       rm_buf stamped = {0};
       rm_write_id(&stamped, 1, rm_crdt_make(1, 15));
@@ -2254,10 +2825,13 @@ static void bare_image_key_starting_with_0x2c_and_oversized_key(void) {
     } else {
       rm_write_block(&val, 1, kbuf, sizeof(kbuf));
     }
+
     rm_buf idx = {0};
     rm_write_varuint(&idx, 6);
     const uint32_t quad[6] = {0, 1, 2, 2, 3, 0};
+
     for (int q = 0; q < 6; ++q) rm_write_u32(&idx, quad[q]);
+
     rm_write_block(&val, 3, verts.bytes, verts.count);
     rm_write_block(&val, 4, idx.bytes, idx.count);
     rm_buf_free(&idx);
@@ -2275,6 +2849,7 @@ static void bare_image_key_starting_with_0x2c_and_oversized_key(void) {
   rm_page* p = parse(b.bytes, b.count);
   RM_CHECK(p && p->image_count == 3 && p->skipped_blocks == 0,
            "bare 0x2C/0x1F and stamped unwrapped 16-byte image keys parse");
+
   if (p && p->image_count == 3) {
     RM_CHECK_EQ_STR(p->images[0].file.bytes, p->images[0].file.length,
                     "bare2c.png", "bare 0x2C key resolves attachment name");
@@ -2284,6 +2859,7 @@ static void bare_image_key_starting_with_0x2c_and_oversized_key(void) {
                     "stamped_bare.png",
                     "stamped unwrapped key resolves attachment name");
   }
+
   rm_page_free(p);
 
   /* Opaque 0x1F-prefixed image key bytes {0x1F, 1, 77} must not trigger a
@@ -2297,6 +2873,7 @@ static void bare_image_key_starting_with_0x2c_and_oversized_key(void) {
 
   /* The attachment occupies the first sixteen bytes of its field. */
   size_t original_size = b.count;
+
   for (unsigned wrapped = 0; wrapped <= 1; ++wrapped) {
     b.count = original_size;
     val.count = 0;
@@ -2306,17 +2883,21 @@ static void bare_image_key_starting_with_0x2c_and_oversized_key(void) {
     memset(oversized, 0x35, sizeof oversized);
     oversized[0] = prefixes[2];
     oversized[16] = 0xFF;
+
     if (wrapped)
       rm_write_block(&keyed, 2, oversized, sizeof oversized);
     else
       rm_buf_append(&keyed, oversized, sizeof oversized);
+
     rm_buf_append_byte(&val, 0x07);
     rm_write_block(&val, 1, keyed.bytes, keyed.count);
     rm_write_block(&val, 3, verts.bytes, verts.count);
     rm_buf idx = {0};
     rm_write_varuint(&idx, 6);
     const uint32_t quad[6] = {0, 1, 2, 2, 3, 0};
+
     for (int q = 0; q < 6; ++q) rm_write_u32(&idx, quad[q]);
+
     rm_write_block(&val, 4, idx.bytes, idx.count);
     rm_buf_free(&idx);
     rm_buf_free(&keyed);
@@ -2335,6 +2916,7 @@ static void bare_image_key_starting_with_0x2c_and_oversized_key(void) {
              wrapped);
     rm_page_free(p);
   }
+
   rm_buf_free(&b);
   rm_buf_free(&map);
   rm_buf_free(&rows);
@@ -2345,6 +2927,9 @@ static void bare_image_key_starting_with_0x2c_and_oversized_key(void) {
   rm_buf_free(&verts);
 }
 
+/* An end id that is not the real end sentinel stays unresolved when it is
+ * missing: author 1 with counter UINT32_MAX is an ordinary character id, and
+ * only {0, 0xFFFFFFFFFFFF} resolves to the end of the text. */
 static void non_sentinel_end_id_stays_unresolved_when_missing(void) {
   rm_buf b, node = {0}, areg = {0}, group = {0}, val = {0}, root = {0},
             list = {0}, inner = {0}, styles = {0}, both = {0}, pos = {0};
@@ -2414,6 +2999,7 @@ static void non_sentinel_end_id_stays_unresolved_when_missing(void) {
   rm_page_free(p);
 
   const uint64_t counters[] = {0xFFFFFFFFFFFEu, 0xFFFFFFFFFFFFu};
+
   for (size_t i = 0; i < 2; ++i) {
     node.count = 0;
     areg.count = 0;
@@ -2460,6 +3046,9 @@ static void non_sentinel_end_id_stays_unresolved_when_missing(void) {
   rm_buf_free(&line);
 }
 
+/* Trailing bytes in the text container, an unknown settings tag before the
+ * width, and a later SceneInfo with only tag 5 each leave paragraph styles,
+ * width setting and the earlier tag 7 canvas intact. */
 static void nested_text_containers_and_settings_and_scene_info_preserve_data(
     void) {
   /* 1) Trailing bytes inside tag 1 of RootText must not lose paragraph styles.
@@ -2551,6 +3140,8 @@ static void nested_text_containers_and_settings_and_scene_info_preserve_data(
   rm_buf_free(&p2);
 }
 
+/* An item whose id is {0,0} and whose left is {1,200} stays after {1,200} and
+ * does not take the head of the chain. */
 static void zero_item_id_does_not_hijack_head_of_chain(void) {
   rm_buf b;
   start_page(&b);
@@ -2587,6 +3178,7 @@ static void zero_item_id_does_not_hijack_head_of_chain(void) {
   rm_buf_free(&line);
 }
 
+/* Append an attachment map entry that gives `filename` to the image `key`. */
 static void append_attachment_for_key(rm_buf* b, const uint8_t key[16],
                                       const char* filename) {
   rm_buf row = {0}, name = {0}, rows = {0}, map = {0};
@@ -2603,10 +3195,14 @@ static void append_attachment_for_key(rm_buf* b, const uint8_t key[16],
   rm_buf_free(&row);
 }
 
+/* Image placement from four corners or an explicit index list, a malformed or
+ * overflowing tag 2 timestamp, an omitted tag 2 or truncated tag 5 move id, and
+ * fresh strokes after each case behave as pinned. */
 static void a2_image_quad_and_bounds_timestamp_and_move_id_edge_cases(void) {
   uint8_t img_key[16] = {9, 9};
   rm_buf verts = {0};
   rm_write_varuint(&verts, 16);
+
   for (int i = 0; i < 4; ++i) {
     rm_write_f32(&verts, (i == 1 || i == 2) ? 10.0f : 0.0f);
     rm_write_f32(&verts, (i >= 2) ? 10.0f : 0.0f);
@@ -2622,6 +3218,7 @@ static void a2_image_quad_and_bounds_timestamp_and_move_id_edge_cases(void) {
       {0, 1, 2, 0, 1, 3},
       {0, 1, 2, 2, 3, 4},
   };
+
   for (int mode = -1; mode < 4; ++mode) {
     rm_buf b, val = {0}, img = {0};
     start_page(&b);
@@ -2630,13 +3227,17 @@ static void a2_image_quad_and_bounds_timestamp_and_move_id_edge_cases(void) {
     rm_buf_append_byte(&val, 0x07);
     rm_write_block(&val, 1, img_key, sizeof img_key);
     rm_write_block(&val, 3, verts.bytes, verts.count);
+
     if (mode >= 0) {
       rm_buf idx = {0};
       rm_write_varuint(&idx, 6);
+
       for (int q = 0; q < 6; ++q) rm_write_u32(&idx, bad_quads[mode][q]);
+
       rm_write_block(&val, 4, idx.bytes, idx.count);
       rm_buf_free(&idx);
     }
+
     rm_write_id(&img, 1, LAYER);
     rm_write_id(&img, 2, rm_crdt_make(1, 50));
     rm_write_id(&img, 3, RM_CRDT_NONE);
@@ -2669,6 +3270,7 @@ static void a2_image_quad_and_bounds_timestamp_and_move_id_edge_cases(void) {
     rm_buf idx = {0};
     rm_write_varuint(&idx, 6);
     const uint32_t quad[6] = {0, 1, 2, 2, 3, 0};
+
     for (int q = 0; q < 6; ++q) rm_write_u32(&idx, quad[q]);
 
     rm_buf b, val = {0}, img = {0};
@@ -2724,12 +3326,14 @@ static void a2_image_quad_and_bounds_timestamp_and_move_id_edge_cases(void) {
       rm_write_block(&val, 1, img_key, sizeof img_key);
       rm_write_block(&val, 3, verts.bytes, verts.count);
       rm_write_block(&val, 4, idx.bytes, idx.count);
+
       if (trunc_move) {
         const uint8_t cut_move[] = {0x5F, 1};
         rm_buf_append(&val, cut_move, sizeof cut_move);
       } else {
         rm_write_id(&val, 5, rm_crdt_make(1, 88));
       }
+
       rm_write_id(&img, 1, LAYER);
       rm_write_id(&img, 2, rm_crdt_make(1, 50));
       rm_write_id(&img, 3, RM_CRDT_NONE);
@@ -2763,11 +3367,14 @@ static void a2_image_quad_and_bounds_timestamp_and_move_id_edge_cases(void) {
       rm_buf_free(&val);
       rm_buf_free(&img);
     }
+
     rm_buf_free(&idx);
   }
   rm_buf_free(&verts);
 }
 
+/* Append one row of plain text with this id and left link, deleted count and
+ * text; `omit_tag6` leaves out the row's tag 6. */
 static void append_plain_text_row(rm_buf* list, uint64_t id, uint64_t left,
                                   uint32_t deleted, const char* text,
                                   bool omit_tag6) {
@@ -2777,15 +3384,20 @@ static void append_plain_text_row(rm_buf* list, uint64_t id, uint64_t left,
   rm_write_id(&row, 4, RM_CRDT_NONE);
   rm_write_tag(&row, 5, RM_TAG_BYTE4);
   rm_write_u32(&row, deleted);
+
   if (!omit_tag6) {
     rm_write_string(&val, text);
     rm_write_block(&row, 6, val.bytes, val.count);
   }
+
   rm_write_block(list, 0, row.bytes, row.count);
   rm_buf_free(&val);
   rm_buf_free(&row);
 }
 
+/* Short or overlong inner text containers, settings and column width payloads
+ * in one or two root texts keep the first layout, count the loss, report an
+ * incomplete page from the editor and still allow a fresh stroke. */
 static void
 a2_root_text_envelope_inactive_lists_deleted_tag6_and_styles_recovery(void) {
   rm_draft_point pt = rm_draft_point_make(0, 0);
@@ -2829,6 +3441,7 @@ a2_root_text_envelope_inactive_lists_deleted_tag6_and_styles_recovery(void) {
                               &cand, nullptr) == RM_ERR_INCOMPLETE_PAGE,
         "rmi_edit_replace_text reports incomplete page");
     rm_buf bufs[] = {b, list, inner, items, root, pos};
+
     for (size_t i = 0; i < sizeof bufs / sizeof *bufs; ++i)
       rm_buf_free(&bufs[i]);
   }
@@ -2849,11 +3462,13 @@ a2_root_text_envelope_inactive_lists_deleted_tag6_and_styles_recovery(void) {
     rm_write_f64(&pos, 234);
     rm_write_block(&root, 3, pos.bytes, pos.count);
     rm_write_tag(&root, 4, RM_TAG_BYTE4);
+
     if (variant == 2) {
       rm_buf_append(&root, (const uint8_t[]){0x01, 0x02}, 2);
     } else {
       rm_write_f32(&root, 936.0f);
       rm_write_tag(&root, 5, RM_TAG_LENGTH4);
+
       if (variant == 0) {
         rm_write_u32(&root, 50); /* overlong TAG_TEXT_SETTINGS */
         rm_buf_append(&root, (const uint8_t[]){1, 2, 3}, 3);
@@ -2861,6 +3476,7 @@ a2_root_text_envelope_inactive_lists_deleted_tag6_and_styles_recovery(void) {
         rm_buf_append(&root, (const uint8_t[]){5, 0}, 2); /* 2-byte len */
       }
     }
+
     rm_write_top_block(&b, 0x07, 1, 1, root.bytes, root.count);
 
     rm_page* p = parse(b.bytes, b.count);
@@ -2880,6 +3496,7 @@ a2_root_text_envelope_inactive_lists_deleted_tag6_and_styles_recovery(void) {
              "fresh stroke succeeds in variant=%d", variant);
     rm_edit_close(s);
     rm_buf bufs[] = {b, list, inner, items, root, pos};
+
     for (size_t i = 0; i < sizeof bufs / sizeof *bufs; ++i)
       rm_buf_free(&bufs[i]);
   }
@@ -2942,6 +3559,7 @@ a2_root_text_envelope_inactive_lists_deleted_tag6_and_styles_recovery(void) {
     rm_edit_session* s = nullptr;
     RM_CHECK(rm_edit_open(b.bytes, b.count, &s, nullptr) == RM_OK, "open");
     const uint64_t collide_ids[] = {10, 200, 201, 202, 210, 222};
+
     for (size_t i = 0; i < sizeof collide_ids / sizeof *collide_ids; ++i) {
       RM_CHECK(rm_edit_insert_stroke(s, rm_item_id_of(LAYER),
                                      (rm_item_id){1, collide_ids[i]},
@@ -2950,6 +3568,7 @@ a2_root_text_envelope_inactive_lists_deleted_tag6_and_styles_recovery(void) {
                "inactive/preamble ID (1, %llu) collides",
                (unsigned long long)collide_ids[i]);
     }
+
     RM_CHECK(rm_edit_insert_stroke(s, rm_item_id_of(LAYER),
                                    (rm_item_id){1, 223}, (rm_item_id){0},
                                    (rm_item_id){0}, &ins, nullptr) == RM_OK,
@@ -2982,6 +3601,7 @@ a2_root_text_envelope_inactive_lists_deleted_tag6_and_styles_recovery(void) {
     rm_buf_free(&lfirst);
     rm_buf_free(&r2);
     rm_buf bufs[] = {b, l1, in1, it1, l2, in2, it2, root, pos};
+
     for (size_t i = 0; i < sizeof bufs / sizeof *bufs; ++i)
       rm_buf_free(&bufs[i]);
   }
@@ -3029,6 +3649,7 @@ a2_root_text_envelope_inactive_lists_deleted_tag6_and_styles_recovery(void) {
              "fresh id succeeds on multi-list RootText");
     rm_edit_close(s);
     rm_buf bufs[] = {b, l1, l2, l3, inner1, items, root, pos};
+
     for (size_t i = 0; i < sizeof bufs / sizeof *bufs; ++i)
       rm_buf_free(&bufs[i]);
   }
@@ -3076,6 +3697,7 @@ a2_root_text_envelope_inactive_lists_deleted_tag6_and_styles_recovery(void) {
              "rm_edit_replace_text refuses short-prefix rows atomically");
     rm_edit_close(s);
     rm_buf bufs[] = {b, l, inner, items, root, pos};
+
     for (size_t i = 0; i < sizeof bufs / sizeof *bufs; ++i)
       rm_buf_free(&bufs[i]);
   }
@@ -3116,6 +3738,7 @@ a2_root_text_envelope_inactive_lists_deleted_tag6_and_styles_recovery(void) {
              "replace_text refuses unfinished rows count");
     rm_edit_close(s);
     rm_buf bufs[] = {b, l, in, items, st, sl, root, pos};
+
     for (size_t i = 0; i < sizeof bufs / sizeof *bufs; ++i)
       rm_buf_free(&bufs[i]);
   }
@@ -3169,6 +3792,7 @@ a2_root_text_envelope_inactive_lists_deleted_tag6_and_styles_recovery(void) {
     rm_page_free(ep);
     rm_edit_close(s);
     rm_buf bufs[] = {b, l1, in1, it1, sl1, l2, in2, it2, sl2, root, pos};
+
     for (size_t i = 0; i < sizeof bufs / sizeof *bufs; ++i)
       rm_buf_free(&bufs[i]);
   }
@@ -3199,6 +3823,7 @@ a2_root_text_envelope_inactive_lists_deleted_tag6_and_styles_recovery(void) {
              "newline replacement refuses unfinished styles count");
     rm_edit_close(s);
     rm_buf bufs[] = {b, l, in, it, sl, root, pos};
+
     for (size_t i = 0; i < sizeof bufs / sizeof *bufs; ++i)
       rm_buf_free(&bufs[i]);
   }
@@ -3225,6 +3850,7 @@ a2_root_text_envelope_inactive_lists_deleted_tag6_and_styles_recovery(void) {
     rm_write_block(&st, 2, fmt_h, sizeof fmt_h);
 
     size_t tail_off = st.count;
+
     if (sub == 1) {
       rm_buf_append(&st, (const uint8_t[]){1, 0x80}, 2); /* incomplete key */
     } else if (sub == 2) {
@@ -3245,6 +3871,7 @@ a2_root_text_envelope_inactive_lists_deleted_tag6_and_styles_recovery(void) {
       const uint8_t bad_val[] = {0x11}; /* tag 1 BYTE1 missing value byte */
       rm_write_block(&st, 2, bad_val, sizeof bad_val);
     }
+
     if (sub >= 3) {
       /* Entry 2 keyed to '\n' (1, 11) that gets replaced — must NOT rewrite! */
       rm_write_bare_id(&st, rm_crdt_make(1, 11));
@@ -3252,6 +3879,7 @@ a2_root_text_envelope_inactive_lists_deleted_tag6_and_styles_recovery(void) {
       const uint8_t fmt_b[] = {0x11, 0x03};
       rm_write_block(&st, 2, fmt_b, sizeof fmt_b);
     }
+
     size_t tail_len = st.count - tail_off;
 
     rm_write_block(&sl, 1, st.bytes, st.count);
@@ -3286,6 +3914,7 @@ a2_root_text_envelope_inactive_lists_deleted_tag6_and_styles_recovery(void) {
                                    (rm_item_id){0}, (rm_item_id){0}, &ins,
                                    nullptr) == RM_ERR_INVALID_ARGUMENT,
              "outer width_stamp (1, 55) collides in sub=%d", sub);
+
     if (sub >= 2) {
       RM_CHECK(
           rm_edit_insert_stroke(s, rm_item_id_of(LAYER), (rm_item_id){1, 40},
@@ -3293,6 +3922,7 @@ a2_root_text_envelope_inactive_lists_deleted_tag6_and_styles_recovery(void) {
                                 nullptr) == RM_ERR_INVALID_ARGUMENT,
           "entry 1 decoded key (1, 40) collides in sub=%d", sub);
     }
+
     RM_CHECK(rm_edit_insert_stroke(s, rm_item_id_of(LAYER), (rm_item_id){1, 90},
                                    (rm_item_id){0}, (rm_item_id){0}, &ins,
                                    nullptr) == RM_OK,
@@ -3317,6 +3947,7 @@ a2_root_text_envelope_inactive_lists_deleted_tag6_and_styles_recovery(void) {
     rm_page_free(ep);
     rm_edit_close(s);
     rm_buf bufs[] = {b, l, in, it, st, sl, root, pos, settings};
+
     for (size_t i = 0; i < sizeof bufs / sizeof *bufs; ++i)
       rm_buf_free(&bufs[i]);
   }
@@ -3345,6 +3976,7 @@ static void italic_selection_across_three_paragraphs(void) {
   const int32_t ends[] = {45, 28, 23};
   rm_page* p = text_page(rows, 5, 936, NAN);
   expect_lines(p, lines, 3, "italic selection");
+
   if (p && p->text.paragraph_count == 3) {
     for (size_t i = 0; i < 3; ++i) {
       const rm_paragraph* line = &p->text.paragraphs[i];
@@ -3355,6 +3987,7 @@ static void italic_selection_across_three_paragraphs(void) {
                "paragraph %zu: italic run", i);
     }
   }
+
   rm_page_free(p);
 }
 
@@ -3365,10 +3998,12 @@ static void text_with_missing_neighbours(void) {
     for (int missing = 0; missing <= 1; ++missing) {
       record b = {.id = {20, 1}, .left = {10, 1}, .text = "B"};
       record c = {.id = {30, 1}, .left = {10, 1}, .text = "C"};
+
       if (right)
         b.right = rm_crdt_make(1, missing ? 99 : 30);
       else if (missing)
         b.left = rm_crdt_make(1, 99);
+
       /* For the right-link case put C first on disk: only B's known right
        * can move B ahead of C. */
       const record rows[] = {
@@ -3399,6 +4034,7 @@ static void strokes_with_missing_neighbours(void) {
       rm_page* p = parse(b.bytes, b.count);
       RM_CHECK(p && p->skipped_blocks == 0 && p->stroke_count == 3,
                "all three strokes read");
+
       if (p && p->stroke_count == 3) {
         for (size_t i = 0; i < 3; ++i)
           RM_CHECK(
@@ -3406,6 +4042,7 @@ static void strokes_with_missing_neighbours(void) {
               "missing left=%d right=%d: stroke %zu", missing_left,
               missing_right, i);
       }
+
       rm_page_free(p);
       rm_buf_free(&b);
     }
@@ -3468,13 +4105,16 @@ static void insertion_after_a_deleted_character_counts_scalars(void) {
   rm_buf_free(&page);
 }
 
+/* Run every test of this file. */
 int main(void) {
   italic_selection_across_three_paragraphs();
   text_with_missing_neighbours();
   strokes_with_missing_neighbours();
   insertion_after_a_deleted_character_counts_scalars();
   glyph_range_edits_preserve_field_order();
-  edits_use_the_displayed_root();
+  cross_root_links();
+  disjoint_roots_compose();
+  disjoint_roots_follow_identifier_order();
   edit_root_without_lists();
   repeated_node_fields_use_the_winning_stamp();
   stale_group_links_do_not_discard_sibling_order();
@@ -3485,6 +4125,10 @@ int main(void) {
   interior_neighbours_order_scalar_edits();
   anchor_registers_follow_independent_stamps();
   unlinked_children_inherit_layer_visibility();
+  paper_pro_first_column();
+  repeated_root_captures();
+  independent_root_captures();
+  independent_roots_outside_the_captures();
   scene_preferences_follow_stamps();
   preferred_layout_defaults_follow_the_winning_mode();
   attachment_name_follows_stamp();

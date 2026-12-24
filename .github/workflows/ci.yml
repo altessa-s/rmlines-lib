@@ -25,7 +25,7 @@ jobs:
           - os: macos-latest
             cc: gcc
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The runner's own clang is one release too old for C23 `constexpr`;
       # its gcc, and Apple's clang, are not. The two steps are one decision
@@ -107,8 +107,8 @@ jobs:
       matrix:
         shared: [false, true]
     steps:
-      - uses: actions/checkout@v7
-      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
       - name: Install a C23 clang and Ninja
         shell: bash
         run: |
@@ -131,7 +131,7 @@ jobs:
     name: Address and undefined behaviour
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/c23-clang
       - name: Configure
         run: |
@@ -152,7 +152,7 @@ jobs:
     name: Fuzz the parser
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/c23-clang
       - name: Configure
         run: |
@@ -173,7 +173,7 @@ jobs:
             -max_total_time=60 -max_len=65536 -print_final_stats=1
       - name: Keep whatever crashed
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fuzz-findings
           path: |
@@ -186,27 +186,27 @@ jobs:
   format:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
       # The same clang-format release on every machine; .clang-format-ignore
       # keeps generated and third-party files out.
       - run: python3 -m pip install clang-format==21.1.8
-      - run: git ls-files '*.c' '*.h' | xargs clang-format --dry-run --Werror
+      - run: git ls-files '*.c' '*.h' '*.cpp' '*.m' | xargs clang-format --dry-run --Werror
 
   arch-checks:
     name: Include and threading checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Verify include boundaries and threading isolation
         run: |
           if grep -rn 'rm_internal\.h' src/; then
             echo "Production source includes rm_internal.h"
             exit 1
           fi
-          if grep -rnE 'writer\.h|rm_wire_write\.h' src/rm_parser.c src/rm_scene.c src/rm_scene_query.c src/rm_crdt.c; then
+          if grep -rnE 'writer\.h|rm_wire_write\.h' src/rm_parser.c src/rm_scene.c src/rm_scene_split.c src/rm_scene_query.c src/rm_crdt.c; then
             echo "Reader includes a writer header"
             exit 1
           fi

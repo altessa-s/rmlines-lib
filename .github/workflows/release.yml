@@ -23,7 +23,7 @@ jobs:
     outputs:
       version: ${{ steps.header.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: header
         run: |
           read_part() { sed -n "s/^#define RMLINES_VERSION_$1 \([0-9]*\)$/\1/p" include/rmlines/rmlines.h; }
@@ -45,10 +45,10 @@ jobs:
           - { os: macos-latest, name: macos-arm64, cc: clang }
           - { os: windows-latest, name: windows-x86_64, cc: clang }
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Windows builds with clang against the MSVC SDK, as ci.yml does.
       - if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
       - if: runner.os == 'Windows'
         name: Install a C23 clang and Ninja
         shell: bash
@@ -80,7 +80,7 @@ jobs:
             (cd stage && tar czf "../dist/$name.tar.gz" "$name")
           fi
           ls -l dist
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.name }}
           path: dist/*
@@ -91,8 +91,8 @@ jobs:
     needs: [verify, package]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
           merge-multiple: true
