@@ -1736,7 +1736,7 @@ static void recovery_capture_error(rm_log_level level, const char* message,
 
 /* Line, group, image, undo and glyph items that carry no value still link their
  * neighbours, so highlighter order follows the links rather than file order,
- * and a missing live highlight is reported. */
+ * and a live item other than an undo's tombstone is reported missing. */
 static void scene_placeholders_keep_order_and_report_deletions(void) {
   /* A value-less item still connects its two neighbours. Put their blocks
    * in reverse order so falling back to file order is observable. */
@@ -1775,20 +1775,24 @@ static void scene_placeholders_keep_order_and_report_deletions(void) {
       rm_write_top_block(&b, types[i], version, version, item.bytes,
                          item.count);
 
-      bool lost_glyph = types[i] == RM_BLOCK_SCENE_GLYPH_ITEM && !deleted;
+      /* Only an undo's tombstone is a placeholder by nature; any other live
+       * item without a value is a lost one, and a lost stroke is counted
+       * among the unreadable ones. */
+      bool lost = types[i] != RM_BLOCK_UNDO_TOMBSTONE && !deleted;
+      bool lost_stroke = lost && types[i] == RM_BLOCK_SCENE_LINE_ITEM;
       recovery_log log = {0};
       rm_log_install(recovery_capture_error, &log);
       rm_page* p = nullptr;
       RM_CHECK(rm_parse_page(b.bytes, b.count, &p, nullptr) == RM_OK && p &&
-                   p->skipped_blocks == (size_t)lost_glyph &&
+                   p->skipped_blocks == (size_t)lost &&
                    p->highlight_count == 0 && p->stroke_count == 2 &&
                    rm_item_id_equal(p->strokes[0].id, rm_item_id_of(first)) &&
                    rm_item_id_equal(p->strokes[1].id, rm_item_id_of(last)),
                "placeholder 0x%02x deleted=%u orders its neighbours", types[i],
                deleted);
       rm_log_silence();
-      RM_CHECK(log.errors == (size_t)lost_glyph,
-               "only a missing live highlight has a loss diagnostic");
+      RM_CHECK(log.errors == (size_t)lost,
+               "only a missing live item has a loss diagnostic");
       rm_page_free(p);
 
       rm_item_id* ids = nullptr;
@@ -1797,9 +1801,9 @@ static void scene_placeholders_keep_order_and_report_deletions(void) {
       rm_status status =
           rm_highlighter_items(b.bytes, b.count, &ids, &count, &error);
 
-      if (lost_glyph) {
+      if (lost) {
         RM_CHECK(status == RM_ERR_INCOMPLETE_PAGE && error.value == 1,
-                 "a missing live highlight makes the query incomplete");
+                 "a missing live item makes the query incomplete");
       } else {
         RM_CHECK(status == RM_OK && count == 2 &&
                      rm_item_id_equal(ids[0], rm_item_id_of(last)) &&
@@ -1818,13 +1822,14 @@ static void scene_placeholders_keep_order_and_report_deletions(void) {
       rm_log_install(recovery_capture_error, &log);
       p = nullptr;
       RM_CHECK(rm_parse_page(b.bytes, b.count, &p, nullptr) == RM_OK && p &&
-                   p->skipped_blocks == 1u + lost_glyph,
+                   p->skipped_blocks == 1u + lost,
                "skipped count with an unknown block");
       rm_log_silence();
       char expected[96];
       snprintf(expected, sizeof expected,
-               "4 scene items, 0 unreadable, %u deleted, %u other blocks;",
-               (unsigned)(deleted != 0), 1u + lost_glyph);
+               "4 scene items, %u unreadable, %u deleted, %u other blocks;",
+               (unsigned)lost_stroke, (unsigned)(deleted != 0),
+               1u + lost - lost_stroke);
       RM_CHECK(log.errors == 1 && strstr(log.message, expected),
                "block 0x%02x deletion length %u: expected %s, got %s", types[i],
                deleted, expected, log.message);

@@ -341,6 +341,32 @@ static void a_highlight_with_neither_value_nor_deletion_is_a_counted_loss(
   rm_buf_free(&page);
 }
 
+/* A live stroke, group link or image with no value keeps its place in the
+ * chain but is counted as lost, the way a live highlight without one is, and
+ * the editor will not answer for such a page. */
+static void a_live_item_without_a_value_is_a_counted_loss(void) {
+  const uint8_t types[] = {0x04, 0x05, 0x0F};
+
+  for (size_t i = 0; i < sizeof types; i += 1) {
+    rm_buf page, body = {0};
+    start_page(&page);
+    append_raw_preamble(&body, 20, 0);
+    append_block(&page, types[i], 1, 1, body.bytes, body.count);
+    rm_page* parsed = parse(page.bytes, page.count);
+    RM_CHECK(parsed != nullptr && parsed->skipped_blocks == 1,
+             "type %u: a loss, not an erasure", types[i]);
+    rm_page_free(parsed);
+    rm_item_id* ids = nullptr;
+    size_t id_count = 0;
+    RM_CHECK(rm_highlighter_items(page.bytes, page.count, &ids, &id_count,
+                                  nullptr) == RM_ERR_INCOMPLETE_PAGE,
+             "type %u: the editor refuses the page", types[i]);
+    rm_item_ids_free(ids);
+    rm_buf_free(&body);
+    rm_buf_free(&page);
+  }
+}
+
 /* A highlight whose value tag is followed by a length and no usable content is
  * dropped and counted. */
 static void a_highlight_whose_value_will_not_read_is_a_counted_loss(void) {
@@ -7702,6 +7728,7 @@ int main(void) {
   a_deleted_highlight_with_a_value_is_not_shown();
   a_highlight_whose_rectangles_run_past_its_value_is_a_counted_loss();
   a_highlight_with_neither_value_nor_deletion_is_a_counted_loss();
+  a_live_item_without_a_value_is_a_counted_loss();
   a_highlight_whose_value_will_not_read_is_a_counted_loss();
   every_mark_read_out_of_a_page_carries_its_own_identifier();
   an_identifier_spells_as_author_colon_counter();
