@@ -3035,6 +3035,57 @@ static void id_collision_checks_cover_all_blocks_and_node_stamps(void) {
   rm_edit_close(s);
 }
 
+/* The column `A🌱B` (the seedling is one Unicode scalar and two UTF-16
+ * units, so counting either way places a cursor differently) survives a
+ * stroke added beside it: the saved page starts with the original bytes,
+ * reads the same text and holds the new stroke. After Weft's
+ * retained-column test. */
+static void a_stroke_beside_a_wide_scalar_column_keeps_it(void) {
+  const char* column =
+      "A\xF0\x9F\x8C\xB1"
+      "B";
+  rm_draft_paragraph paras[] = {{.text = column}};
+  rm_page_draft draft = {.sheet = {1404, 1872, 1404, 1872},
+                         .column = rm_draft_column_of(RM_COLUMN_MEDIUM),
+                         .paragraphs = paras,
+                         .paragraph_count = 1};
+  draft.author[0] = 1;
+  uint8_t* data = nullptr;
+  size_t size = 0;
+  RM_CHECK(rm_write_page(&draft, &data, &size, nullptr) == RM_OK, "write");
+  rm_edit_session* s = nullptr;
+  RM_CHECK(rm_edit_open(data, size, &s, nullptr) == RM_OK, "open");
+
+  rm_item_id layer = {1, 11};
+  rm_item_id none = {0};
+  rm_draft_point samples[] = {rm_draft_point_make(1, 2),
+                              rm_draft_point_make(3, 4)};
+  rm_draft_stroke stroke =
+      rm_draft_stroke_make(RM_TOOL_FINELINER_2, RM_COLOR_BLACK, samples, 2);
+  RM_CHECK(rm_edit_insert_stroke(s, layer, (rm_item_id){1, 900020}, none, none,
+                                 &stroke, nullptr) == RM_OK,
+           "add a stroke on it");
+
+  size_t saved_size = 0;
+  const uint8_t* saved = rm_edit_bytes(s, &saved_size);
+  RM_CHECK(saved_size > size && memcmp(saved, data, size) == 0,
+           "the original page is the start of the saved one");
+  rm_page* page = parse(saved, saved_size);
+  RM_CHECK(page != nullptr && page->has_text &&
+               page->text.paragraph_count == 1 && page->stroke_count == 1,
+           "one paragraph and the new stroke");
+
+  if (page != nullptr && page->has_text && page->text.paragraph_count == 1) {
+    RM_CHECK_EQ_STR(page->text.paragraphs[0].text.bytes,
+                    page->text.paragraphs[0].text.length, column,
+                    "the column reads as written");
+  }
+
+  rm_page_free(page);
+  rm_edit_close(s);
+  rm_bytes_free(data);
+}
+
 /* Deleting the character that a mark on a deleted layer is anchored to
  * succeeds, because anchors under removed layers are ignored. */
 static void replace_text_ignores_anchors_on_removed_layers(void) {
@@ -7754,6 +7805,7 @@ int main(void) {
   internal_transform_checks_empty_selections();
   id_check_reports_a_block_past_eof();
   id_collision_checks_cover_all_blocks_and_node_stamps();
+  a_stroke_beside_a_wide_scalar_column_keeps_it();
   replace_text_ignores_anchors_on_removed_layers();
   out_of_order_and_bare_tags_in_node_and_scene_info();
   deleted_text_row_with_nonempty_value_is_ignored();
