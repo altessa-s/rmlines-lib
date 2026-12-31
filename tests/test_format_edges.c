@@ -1324,6 +1324,202 @@ static void an_inline_image_between_bold_marks_is_set_in_bold(void) {
   rm_page_free(page);
 }
 
+/* The first paragraph of the page of `records`, with `*` after each bold
+ * letter and `/` after each italic one, checked against `want`. The cases
+ * follow the Paper Pro exports of Weft's formatting captures. */
+static void expect_faced(const record* records, size_t count, const char* want,
+                         const char* name) {
+  rm_page* page = text_page(records, count, 936, NAN);
+  char got[64] = "";
+  size_t at = 0;
+
+  RM_CHECK(page != nullptr && page->has_text, "%s: the page has text", name);
+
+  if (page != nullptr && page->has_text && page->text.paragraph_count > 0) {
+    const rm_paragraph* line = &page->text.paragraphs[0];
+
+    for (size_t i = 0; i < line->text.length && at + 3 < sizeof got; i++) {
+      got[at++] = line->text.bytes[i];
+
+      for (size_t f = 0; f < line->face_count; f++) {
+        const rm_face_run* run = &line->faces[f];
+
+        if ((int32_t)i < run->start || (int32_t)i >= run->end) continue;
+        if (run->bold) got[at++] = '*';
+        if (run->italic) got[at++] = '/';
+      }
+    }
+
+    got[at] = '\0';
+  }
+
+  RM_CHECK_EQ_STR(got, strlen(got), want, "%s", name);
+  rm_page_free(page);
+}
+
+/* A bold marker naming a neighbour newer than itself, which no tablet can
+ * have written, is not read at all: the letters keep their order and none
+ * is bold. Before, its neighbours moved B behind D. */
+static void a_face_marker_naming_a_newer_neighbour_is_ignored(void) {
+  const record records[] = {
+      {.id = {100, 1}, .text = "ABC"},
+      {.id = {300, 2},
+       .left = {410, 1},
+       .right = {101, 1},
+       .text = "",
+       .has_code = true,
+       .code = 1},
+      {.id = {301, 2},
+       .left = {101, 1},
+       .right = {102, 1},
+       .text = "",
+       .has_code = true,
+       .code = 2},
+      {.id = {410, 1}, .left = {102, 1}, .text = "D"},
+  };
+  expect_faced(records, 4, "ABCD", "newer left neighbour");
+
+  const record right[] = {
+      {.id = {100, 1}, .text = "ABC"},
+      {.id = {300, 2},
+       .left = {100, 1},
+       .right = {410, 1},
+       .text = "",
+       .has_code = true,
+       .code = 1},
+      {.id = {301, 2},
+       .left = {101, 1},
+       .right = {102, 1},
+       .text = "",
+       .has_code = true,
+       .code = 2},
+      {.id = {410, 1}, .left = {102, 1}, .text = "D"},
+  };
+  expect_faced(right, 4, "ABCD", "newer right neighbour");
+}
+
+/* A bold marker whose left neighbour is an older identifier the page no
+ * longer holds opens at the start of the text; one whose missing
+ * neighbour is newer than itself opens nowhere. */
+static void a_face_marker_after_a_missing_older_letter_opens_at_the_start(
+    void) {
+  const record older[] = {
+      {.id = {100, 1}, .text = "ABC"},
+      {.id = {300, 1},
+       .left = {13, 1},
+       .right = {101, 1},
+       .text = "",
+       .has_code = true,
+       .code = 1},
+      {.id = {301, 1},
+       .left = {101, 1},
+       .right = {102, 1},
+       .text = "",
+       .has_code = true,
+       .code = 2},
+  };
+  expect_faced(older, 3, "A*B*C", "missing older left neighbour");
+
+  record newer[3];
+  memcpy(newer, older, sizeof newer);
+  newer[1].left = (rm_crdt_id){302, 1};
+  expect_faced(newer, 3, "ABC", "missing newer left neighbour");
+}
+
+/* A marker whose right neighbour reads before its left one goes to the end
+ * of the text, and D, which it names, stays first. */
+static void a_face_marker_whose_neighbours_cross_goes_last(void) {
+  const record closing[] = {
+      {.id = {90, 1}, .text = "D"},
+      {.id = {100, 1}, .text = "ABC"},
+      {.id = {300, 2},
+       .left = {100, 1},
+       .right = {101, 1},
+       .text = "",
+       .has_code = true,
+       .code = 1},
+      {.id = {301, 2},
+       .left = {101, 1},
+       .right = {90, 1},
+       .text = "",
+       .has_code = true,
+       .code = 2},
+  };
+  expect_faced(closing, 4, "DAB*C*", "crossed closing marker");
+
+  record opening[4];
+  memcpy(opening, closing, sizeof opening);
+  opening[2].right = (rm_crdt_id){90, 1};
+  opening[3].right = (rm_crdt_id){102, 1};
+  expect_faced(opening, 4, "DABC", "crossed opening marker");
+}
+
+/* Markers moved to the start and to the end together: bold opens at the
+ * start, italic opens after A, and both closing markers, whose right
+ * neighbour reads before their left one, end the text in their order. */
+static void face_markers_moved_both_ways_keep_their_order(void) {
+  const record records[] = {
+      {.id = {100, 1}, .text = "ABC"},
+      {.id = {300, 1},
+       .left = {13, 1},
+       .right = {101, 1},
+       .text = "",
+       .has_code = true,
+       .code = 1},
+      {.id = {301, 1},
+       .left = {100, 1},
+       .right = {101, 1},
+       .text = "",
+       .has_code = true,
+       .code = 3},
+      {.id = {302, 1},
+       .left = {102, 1},
+       .right = {100, 1},
+       .text = "",
+       .has_code = true,
+       .code = 4},
+      {.id = {303, 1},
+       .left = {101, 1},
+       .right = {100, 1},
+       .text = "",
+       .has_code = true,
+       .code = 2},
+  };
+  expect_faced(records, 5, "A*B*/C*/", "first and last markers");
+}
+
+/* A face holds only up to a marker that switches it off: bold opened and
+ * never closed sets nothing, and the closed pair still sets its letters. */
+static void an_unclosed_face_sets_nothing(void) {
+  const record unclosed[] = {
+      {.id = {100, 1}, .text = "ABC"},
+      {.id = {300, 1},
+       .left = {100, 1},
+       .right = {101, 1},
+       .text = "",
+       .has_code = true,
+       .code = 3},
+  };
+  expect_faced(unclosed, 2, "ABC", "unclosed italic");
+
+  const record closed[] = {
+      {.id = {100, 1}, .text = "ABC"},
+      {.id = {300, 1},
+       .left = {100, 1},
+       .right = {101, 1},
+       .text = "",
+       .has_code = true,
+       .code = 3},
+      {.id = {301, 1},
+       .left = {101, 1},
+       .right = {102, 1},
+       .text = "",
+       .has_code = true,
+       .code = 4},
+  };
+  expect_faced(closed, 3, "AB/C", "closed italic");
+}
+
 /* ------------------------------------------------------------------ */
 /* Recovery from damaged text and nodes                                */
 /* ------------------------------------------------------------------ */
@@ -4156,6 +4352,11 @@ int main(void) {
   a_source_id_cut_short_is_no_source();
   a_deleted_inline_image_is_no_character();
   an_inline_image_between_bold_marks_is_set_in_bold();
+  a_face_marker_naming_a_newer_neighbour_is_ignored();
+  a_face_marker_after_a_missing_older_letter_opens_at_the_start();
+  a_face_marker_whose_neighbours_cross_goes_last();
+  face_markers_moved_both_ways_keep_their_order();
+  an_unclosed_face_sets_nothing();
   handwriting_anchored_at_and_past_an_inline_image_counts_it_as_one_character();
   a_sample_pages_blue_and_orange_highlighter_strokes_keep_their_colours();
   a_sample_pages_highlights_in_the_second_form_keep_their_explicit_colour();
